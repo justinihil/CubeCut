@@ -39,6 +39,12 @@ import kotlin.math.sqrt
 private const val RUN_PICTURES = 4
 private const val RUN_STEP = 0.5
 
+/**
+ * (4.0-S2) The last three pictures of a run are read only around the numbers of the first, unless that room would be more than this share
+ * of the picture. Reading whole pictures was most of the time spent finding a timer, and the phone reads a part much faster.
+ */
+private const val RUN_ROOM_MOST = 0.6
+
 /** The search stops after this many runs of the same number; more would only cost time. */
 private const val RUNS_WANTED = 3
 
@@ -383,15 +389,54 @@ private class TimerSearch(
     /** The numbers that rise with the clock from second [t] on. */
     private fun runsAt(t: Double): List<Run> {
         val seen = ArrayList<List<TimeRow>>()
+        var room: Area? = null
         for (k in 0 until RUN_PICTURES) {
-            val p = frame(t + k * RUN_STEP) ?: return emptyList()
-            wholeFrames++
-            val rows = findTimeRows(p, fonts, listOf(false, true), shrink = searchShrink)
+            val at = t + k * RUN_STEP
+            // (4.0-S2) the first picture whole; the others only around its numbers, since a run starts with one of them
+            val a = room
+            val rows = if (a == null) {
+                val p = frame(at) ?: return emptyList()
+                wholeFrames++
+                findTimeRows(p, fonts, listOf(false, true), shrink = searchShrink).also { if (k == 0 && it.isNotEmpty()) room = runRoom(it, p.w, p.h) }
+            } else {
+                val p = areaFrame(at, a) ?: return emptyList()
+                areaReads++
+                findTimeRows(p.pic, fonts, listOf(false, true), shrink = searchShrink, offX = p.area.left, offY = p.area.top)
+            }
             if (rows.isEmpty()) return emptyList()
-            sightings.addAll(sightingsOf(t + k * RUN_STEP, rows))
+            sightings.addAll(sightingsOf(at, rows))
             seen.add(rows)
         }
         return runsOf(t, seen)
+    }
+
+    /**
+     * (4.0-S2) Where the rest of a run is looked for: around the numbers [rows] of its first picture, as far as the watch looks
+     * ([WATCH_ACROSS], [WATCH_DOWN]), and at least half the largest block of the search all round, so that every pixel of those numbers
+     * is judged against the same surroundings as in the whole picture. On the grid of the shrunk picture. Null when that would be most
+     * of the picture ([RUN_ROOM_MOST]): then the whole picture is read, as before.
+     */
+    private fun runRoom(rows: List<TimeRow>, w: Int, h: Int): Area? {
+        val s = searchShrink
+        val block = (SEARCH_BLOCKS.max() / 2 + 2) * s
+        var left = w
+        var top = h
+        var right = 0
+        var bottom = 0
+        for (r in rows) {
+            val across = max(WATCH_ACROSS * r.height, block.toDouble())
+            val down = max(WATCH_DOWN * r.height, block.toDouble())
+            left = min(left, (r.left - across).toInt())
+            top = min(top, (r.top - down).toInt())
+            right = max(right, (r.right + across).toInt())
+            bottom = max(bottom, (r.bottom + down).toInt())
+        }
+        left = max(0, left) / s * s
+        top = max(0, top) / s * s
+        right = min(w, right)
+        bottom = min(h, bottom)
+        if (right <= left || bottom <= top || (right - left).toLong() * (bottom - top) > RUN_ROOM_MOST * w * h) return null
+        return Area(left, top, right, bottom)
     }
 
     /** The runs among the rows [seen] in [RUN_PICTURES] pictures from second [t] on. */

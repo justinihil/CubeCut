@@ -16,6 +16,7 @@
  */
 package com.example.cubecut
 
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -24,6 +25,7 @@ import android.os.BatteryManager
 import android.os.PowerManager
 import android.os.SystemClock
 import androidx.compose.runtime.getValue
+import androidx.core.content.ContextCompat
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
@@ -110,6 +112,22 @@ fun findShare(durationMs: Long): Double = FIND_COST_SEC / scanCostSec(durationMs
  * Make it when the scan begins (on the main thread), [stop] it when it ends.
  */
 private class PhoneHeat(private val app: Context) {
+    // (4.0) how long the screen was off: a background app gets slower cores then (owner's phone, 2026-11-28: the same work 2 to 3 times slower)
+    private var screenOn = app.getSystemService(PowerManager::class.java)?.isInteractive ?: true
+    private var screenSince = SystemClock.elapsedRealtime()
+    private var screenOffMs = 0L
+    private val began = SystemClock.elapsedRealtime()
+    private val screen = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) = noteScreen(intent.action == Intent.ACTION_SCREEN_ON)
+    }
+
+    private fun noteScreen(on: Boolean) {
+        val now = SystemClock.elapsedRealtime()
+        if (!screenOn) screenOffMs += now - screenSince
+        screenOn = on
+        screenSince = now
+    }
+
     private val sleptBefore = SystemClock.elapsedRealtime() - SystemClock.uptimeMillis()   // (4.0) the phone's time asleep so far
     private val startC = batteryCelsius(app)
     private val power = app.getSystemService(PowerManager::class.java)
@@ -119,10 +137,17 @@ private class PhoneHeat(private val app: Context) {
 
     init {
         try { power?.addThermalStatusListener(app.mainExecutor, listener) } catch (e: Exception) { }
+        try {
+            ContextCompat.registerReceiver(app, screen, IntentFilter().apply { addAction(Intent.ACTION_SCREEN_ON); addAction(Intent.ACTION_SCREEN_OFF) }, ContextCompat.RECEIVER_NOT_EXPORTED)
+        } catch (e: Exception) { }
     }
 
     fun stop(timing: ScanTiming?) {
         try { power?.removeThermalStatusListener(listener) } catch (e: Exception) { }
+        try { app.unregisterReceiver(screen) } catch (e: Exception) { }
+        noteScreen(screenOn)
+        val total = SystemClock.elapsedRealtime() - began
+        timing?.screenOffShare = if (total > 0) screenOffMs.toDouble() / total else 0.0
         val now = power?.currentThermalStatus ?: -1
         timing?.batteryStartC = startC
         timing?.batteryEndC = batteryCelsius(app)

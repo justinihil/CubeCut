@@ -178,6 +178,8 @@ The owner: Find solves is the heart of the app; a video whose timer isn't found 
 - **Found and built (2026-11-28):** the parts of the report are timed with a clock that stops while the phone sleeps, "Took" with one that doesn't: every gap was the phone **asleep**, the scan standing still (nothing kept the processor awake). The queue now holds a wake lock while it runs (owner: yes; [ADR-0019](adr/0019-keep-the-processor-awake-while-scanning.md)), and the report says *Phone asleep N s*. A failed decoder is started again (twice at most) before the old way takes over (not asked; flagged), and the report names the error.
 - **Phone, build 4ea228c (2026-11-28), screen off:** no time asleep and no gap; 814 s for the ten (1134 in the first run): the 30 s clip 155 s, `ref_notimer_01` 106 s, csTimer 01 110 s. With the screen off the same work took about twice as long as with it on (Android gives a background app slower cores); not in CubeCut's hands.
 - **Step D, built (2026-11-28):** F4 stops when no row was worth checking in its first 20 places (twice the latest first row of a real display, place 10). PC (`work/s10`): `ref_notimer_01` 563 pictures in the morning → 110, Messenger 494 → 110; the QiYis, digital 4 and every solve of the ten the same.
+- **Phone, build cf27dcf (2026-11-28):** 728 s for the ten (1134 in the first run): the 30 s clip 71 s (470 in the first run), `ref_notimer_01` 21 s (180), csTimer 01 83 s. digital 1 and the single solves read the same pictures but took 2 to 3 times as long as in the first run; the report now says how long the screen was off.
+- **Step 4, the hybrid, built (2026-11-28) as "the rest of a run around its first numbers":** only the first picture of a place is read whole (see [algorithms § 3](algorithms.md#3-reading-the-timer)). PC (`work/s11`): every reference video the same at exact and shifted steps, final times 75/75, camera moves 25/25, QiYi and digital 4 the same, every solve of the ten and of the single clips the same; whole pictures while finding 30 to 55 % fewer. Finding a spot by final times first was not needed for this: a timer that hides its running time still shows its numbers in every first picture.
 
 ### 4.0-T Phone test and test rounds ⬜
 - First, one numbered phone test list for 4.0-0 to 4.0-H, grouped by phase: given to the owner on 2026-11-26 and kept in `D:\CubeCutRef\v4.0-phone-test.md` (54 steps).
@@ -191,6 +193,14 @@ The owner's notes of 2026-11-27, wanted in 4.0. *Sort → Group by* None / Sessi
 ### 4.0-Z Release 4.0 ⬜
 
 ---
+
+## Parked: clips in every scenario (owner, 2026-11-28)
+Tabled for after 4.0. CubeCut works very well on the owner's videos; a rough try on other people's videos was not promising. No single signal is foolproof, so the idea is several, cross-checked: a solve two signals agree on is trusted, one only one signal sees is flagged.
+- **The timer's own record:** a csTimer session export (times and when each ended; CubeCut already reads its CSV for test keys), later Bluetooth smart timers. Exact; the scan then only has to find where each known time is.
+- **Reading the display:** what CubeCut does now.
+- **The solve itself, no timer needed:** sound (turning clicks, the Stackmat slap), motion (a burst of hand movement), the cube (mixed colours before, one colour per face after). Start and end within a fraction of a second, not the official time.
+- Estimated cost (not measured): sound about 0.5 to 1 s per minute of video, motion 10 to 20 % on top of today's scan, colours a few frames per solve. Suggested order: times import, then a sound prototype on the competition clip.
+- **Planned (owner, 2026-11-28): the first test round after the speed work (4.0-S2) is other people's videos**, to see why they fail (timer kind, font, angle, covered). That decides whether better readers are enough or the signals above are needed.
 
 ## Deferred earlier (not planned)
 - Keep every export copy. Both delete buttons would then need to delete all copies.

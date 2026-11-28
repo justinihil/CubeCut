@@ -16,6 +16,7 @@
  */
 package com.example.cubecut
 
+import kotlin.math.roundToInt
 import android.content.ClipData
 import android.content.ClipboardManager
 import androidx.compose.animation.animateContentSize
@@ -120,6 +121,7 @@ private fun heatText(tm: ScanTiming): String? {
     val parts = ArrayList<String>()
     if (!tm.batteryStartC.isNaN() && !tm.batteryEndC.isNaN()) parts.add("battery ${"%.1f".format(tm.batteryStartC)} → ${"%.1f".format(tm.batteryEndC)} °C")
     if (tm.heatStart >= 0) parts.add("heat ${heatName(tm.heatStart)}" + if (tm.heatWorst > tm.heatStart) ", at worst ${heatName(tm.heatWorst)}" else "")
+    if (tm.screenOffShare >= 0) parts.add("screen off ${(tm.screenOffShare * 100).roundToInt()}% of the time")
     return if (parts.isEmpty()) null else "Phone: " + parts.joinToString("; ")
 }
 
