@@ -41,6 +41,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -114,38 +115,49 @@ private const val PAD_STEPS = 15
 
 /**
  * (3.2-D) One clip's own padding ("buffers" in the code). *Same as video* = null (the clip uses the video's sliders, [videoBefore] / [videoAfter]); *Custom*
- * starts from the video's values. [onChange] gets (before, after) when a choice is made or a slider is let go, not while it moves.
+ * starts from the video's values. (owner, 2026-11-29) The sliders always show: while the clip follows its video they are grey and say
+ * "same as the video", and moving one makes the padding the clip's own. [extraBefore]: seconds the clip starts earlier still (a time read
+ * at the end, END_EXTRA_BEFORE), told next to *Before*. [onChange] gets (before, after) when a choice is made or a slider is let go, not
+ * while it moves.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun PadEditor(videoBefore: Double, videoAfter: Double, before: Double?, after: Double?, enabled: Boolean = true, onChange: (Double?, Double?) -> Unit) {
+fun PadEditor(
+    videoBefore: Double, videoAfter: Double, before: Double?, after: Double?, enabled: Boolean = true, extraBefore: Double = 0.0,
+    onChange: (Double?, Double?) -> Unit
+) {
     val custom = before != null || after != null
     var b by remember(before, videoBefore) { mutableStateOf((before ?: videoBefore).toFloat()) }
     var a by remember(after, videoAfter) { mutableStateOf((after ?: videoAfter).toFloat()) }
+    val same = if (custom) "" else " · same as the video"
+    val labelColor = if (custom) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
+    // (grey while the clip follows its video; it still moves, and then the padding is the clip's own)
+    val colors = if (custom) SliderDefaults.colors() else SliderDefaults.colors(
+        thumbColor = MaterialTheme.colorScheme.outline,
+        activeTrackColor = MaterialTheme.colorScheme.outline,
+        inactiveTrackColor = MaterialTheme.colorScheme.surfaceVariant
+    )
     Column {
         Text("Seconds kept before the solve starts and after the timer stops.", style = MaterialTheme.typography.bodySmall)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             ChoiceChip("Same as video", !custom, enabled) { onChange(null, null) }
             ChoiceChip("Custom", custom, enabled) { if (!custom) onChange(videoBefore, videoAfter) }
         }
-        if (!custom) {
-            Text(
-                "${"%.1f".format(videoBefore)} s before · ${"%.1f".format(videoAfter)} s after, same as the video",
-                style = MaterialTheme.typography.labelSmall
-            )
-        } else {
-            Text("Before the solve: ${"%.1f".format(b)} s", style = MaterialTheme.typography.bodyMedium)
-            Slider(
-                value = b, onValueChange = { b = it }, onValueChangeFinished = { onChange(b.toDouble(), a.toDouble()) },
-                valueRange = 0f..PAD_MAX, steps = PAD_STEPS, enabled = enabled
-            )
-            Text("After the solve: ${"%.1f".format(a)} s", style = MaterialTheme.typography.bodyMedium)
-            Slider(
-                value = a, onValueChange = { a = it }, onValueChangeFinished = { onChange(b.toDouble(), a.toDouble()) },
-                valueRange = 0f..PAD_MAX, steps = PAD_STEPS, enabled = enabled
-            )
-            Text("Before counts only when the scramble is left out.", style = MaterialTheme.typography.labelSmall)
-        }
+        val extra = if (extraBefore > 0) " + ${"%.0f".format(extraBefore)} s (time read at the end)" else ""
+        Text("Before the solve: ${"%.1f".format(b)} s$extra$same", style = MaterialTheme.typography.bodyMedium, color = labelColor)
+        Slider(
+            value = b, onValueChange = { b = it }, onValueChangeFinished = { onChange(b.toDouble(), a.toDouble()) },
+            valueRange = 0f..PAD_MAX, steps = PAD_STEPS, enabled = enabled, colors = colors
+        )
+        Text("After the solve: ${"%.1f".format(a)} s$same", style = MaterialTheme.typography.bodyMedium, color = labelColor)
+        Slider(
+            value = a, onValueChange = { a = it }, onValueChangeFinished = { onChange(b.toDouble(), a.toDouble()) },
+            valueRange = 0f..PAD_MAX, steps = PAD_STEPS, enabled = enabled, colors = colors
+        )
+        Text(
+            "Before counts only when the scramble is left out." + (if (custom) "" else " Move a slider to give this clip its own."),
+            style = MaterialTheme.typography.labelSmall
+        )
     }
 }
 

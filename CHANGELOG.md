@@ -43,6 +43,7 @@ The saved data is upgraded to database v12 on first start.
 - **Times already on the timer when the video begins** are no longer kept (they were listed in the editor as *Not a clip*). Saved ones go at the upgrade.
 
 ### Changed
+- **Padding sliders always show** in the viewer and the Edit window: grey with "same as the video" while a clip follows its video; moving one gives the clip its own. A clip whose time was read at the end says its 4 s extra next to *Before*.
 - **Find solves gets its pictures faster:** it only prepares the part of each picture around the timer (also for QiYi-like timers), skips frames no other frame needs, and its half-second steps may take a frame or two away when that needs less decoding (the cut itself is still found frame by frame).
 - A QiYi-like display whose digits ghost while they change can no longer make a running time look like a stopped one that the clock then picks.
 - The **Type** tag is now called **Solve type**. A clip's tag window says the place is set on the Sessions tab.

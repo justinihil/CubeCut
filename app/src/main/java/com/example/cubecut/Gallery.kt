@@ -5006,7 +5006,10 @@ fun ClipViewer(
                             // (3.2-D) this clip's own padding ("buffers" in the code; a single solve has its trim instead)
                             PaddingHeading(modifier = Modifier.padding(top = 4.dp))
                             val (ownBefore, ownAfter) = padsOf(current)
-                            PadEditor(footage.beforePad.toDouble(), footage.afterPad.toDouble(), ownBefore, ownAfter) { b, a -> setPads(current, b, a) }
+                            PadEditor(
+                                footage.beforePad.toDouble(), footage.afterPad.toDouble(), ownBefore, ownAfter,
+                                extraBefore = if (current.cut.note == END_NOTE) END_EXTRA_BEFORE else 0.0
+                            ) { b, a -> setPads(current, b, a) }
                         } else if (wholeFile) {
                             Text("The whole video file is the clip. Tap Edit above to trim it.", style = MaterialTheme.typography.bodySmall)
                         } else {

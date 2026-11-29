@@ -2331,7 +2331,10 @@ fun EditorScreen(request: EditorRequest, onClose: (Long?, Double?) -> Unit) {
                         HorizontalDivider()
                         Spacer(Modifier.height(10.dp))
                         PaddingHeading("Padding for this clip", MaterialTheme.typography.titleSmall, bold = true)
-                        PadEditor(beforePad.toDouble(), afterPad.toDouble(), pads.first, pads.second) { b, a -> pads = b to a }
+                        PadEditor(
+                            beforePad.toDouble(), afterPad.toDouble(), pads.first, pads.second,
+                            extraBefore = if (item.note == END_NOTE) END_EXTRA_BEFORE else 0.0
+                        ) { b, a -> pads = b to a }
                         if (item.note.isNotEmpty()) {
                             Spacer(Modifier.height(8.dp))
                             Text("Note: ${item.note}", style = MaterialTheme.typography.bodySmall)
