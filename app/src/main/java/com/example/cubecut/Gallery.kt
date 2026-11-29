@@ -2089,6 +2089,19 @@ fun GalleryScreen(ui: GalleryUiState, onOpenEditor: (EditorRequest) -> Unit) {
         ui.folded = if (key in ui.folded) ui.folded - key else ui.folded + key
         ui.save()
     }
+    // (owner, 2026-11-29) Fold all / Open all, under Clip settings while the tab on screen is grouped: folds every heading when one is
+    // open, else opens them all. Only this tab's groups change (the other tab's keys are kept).
+    @Composable
+    fun FoldAllButton(rows: List<GroupRow<*>>) {
+        val keys = rows.mapNotNull { (it as? GroupRow.Heading<*>)?.group?.key }
+        if (keys.isEmpty()) return
+        val anyOpen = keys.any { it !in ui.folded }
+        TextButton(
+            onClick = { ui.folded = if (anyOpen) ui.folded + keys else ui.folded - keys.toSet(); ui.save() },
+            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+            modifier = Modifier.height(28.dp)
+        ) { Text(if (anyOpen) "Fold all" else "Open all", style = MaterialTheme.typography.labelMedium, maxLines = 1) }
+    }
 
     // the light-up itself: scroll the video or clip into view (only if it isn't already fully on screen), then a blue glow and border
     // that comes up quickly, stays a moment and fades out (about 1.7 s in all)
@@ -2377,8 +2390,11 @@ fun GalleryScreen(ui: GalleryUiState, onOpenEditor: (EditorRequest) -> Unit) {
             }
             if (ui.tab == 1) {
                 // (4.0-C) sessions and single solves in one list, or one of them
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(bottom = 4.dp)) {
-                    for (k in FootageKind.entries) ChoiceChip(k.label, ui.footageKind == k) { ui.footageKind = k; ui.save() }
+                Row(Modifier.fillMaxWidth().padding(bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    FlowRow(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        for (k in FootageKind.entries) ChoiceChip(k.label, ui.footageKind == k) { ui.footageKind = k; ui.save() }
+                    }
+                    FoldAllButton(videoRows)
                 }
                 // (4.0) the scan filter, as a chip that removes it
                 if (ui.scanFilter != ScanFilter.ANY) {
@@ -2386,14 +2402,17 @@ fun GalleryScreen(ui: GalleryUiState, onOpenEditor: (EditorRequest) -> Unit) {
                 }
             }
             if (ui.tab == 0) {
-                Text(
-                    "Sorted by " + ui.clipKeys.joinToString(", then ") { it.short } +
-                            (if (ui.clipsGrid) "  |  pinch the grid to resize" else ""),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
-                    maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(bottom = 4.dp)
-                )
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "Sorted by " + ui.clipKeys.joinToString(", then ") { it.short } +
+                                (if (ui.clipsGrid) "  |  pinch the grid to resize" else ""),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f).padding(bottom = 4.dp)
+                    )
+                    FoldAllButton(clipRows)
+                }
                 // ===== what the Clips tab is filtered by: one chip per filter, tap a chip to remove that filter =====
                 if (d != null && ui.filterActive) {
                     val known = d.footage.map { it.id }
