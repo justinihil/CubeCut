@@ -208,4 +208,11 @@ class ComputeClipsTest {
         assertEquals(0.0, computeClips(listOf(cut(30.0, "8.332", note = END_NOTE)), 2.5, 2.5, 40.0).single().startSec, 1e-9)
         assertEquals(30.0 - 8.332 - 2.5, computeClips(listOf(cut(30.0, "8.332", note = "check it", scramble = false)), 2.5, 2.5, 40.0).single().startSec, 1e-9)
     }
+
+    /** (Owner, 2026-11-29) A solve read at the end isn't flagged to check; another note still is. */
+    @Test
+    fun aSolveReadAtTheEndIsNotToCheck() {
+        assertEquals(false, cut(30.0, "8.332", note = END_NOTE).noteNeedsCheck())
+        assertEquals(true, cut(30.0, "8.332", note = "check it").noteNeedsCheck())
+    }
 }

@@ -113,6 +113,7 @@ private const val ONE_SOLVE_MORE = 60.0
 
 /**
  * Note on the solve: when it started is a guess. It is stored with the cut, and computeClips knows such a solve by it: never change it.
+ * (Owner, 2026-11-29) It doesn't flag the solve to check (noteNeedsCheck), and the editor doesn't show it.
  * (Debug build 1090f67 wrote "time read at the end - check where the solve ends"; its cuts were at the guessed end of the solve.)
  */
 const val END_NOTE = "time read when shown at the end - check the clip holds the whole solve"

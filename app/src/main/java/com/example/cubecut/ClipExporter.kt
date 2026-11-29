@@ -70,8 +70,11 @@ const val ADDED_BY_YOU_NOTE = "added by you"
  */
 const val SAME_SOLVE_SEC = 0.05
 
-/** True if the scan left a note on this cut that you haven't marked as checked yet. */
-fun CutItem.noteNeedsCheck(): Boolean = !reviewed && note.isNotEmpty() && note != ADDED_BY_YOU_NOTE
+/**
+ * True if the scan left a note on this cut that you haven't marked as checked yet. (Owner, 2026-11-29) A time read at the end
+ * ([END_NOTE]) isn't one: every competition solve would be flagged. Its note stays, as the mark for its extra time before.
+ */
+fun CutItem.noteNeedsCheck(): Boolean = !reviewed && note.isNotEmpty() && note != ADDED_BY_YOU_NOTE && note != END_NOTE
 
 /** One video file that will be exported. */
 class Clip(
