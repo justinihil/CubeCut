@@ -45,7 +45,7 @@ erDiagram
     real trim_end_sec "v7; NULL = untrimmed (3.2-F)"
     text scan_state "v9; queued, no_timer, asks or '' (4.0-C)"
     text cube "v11; '' = not tagged (4.0-F)"
-    text place "v11; Home, Competition, Other or '' (4.0-F)"
+    text place "v11; Home, Competition, Other or '' (4.0-F); a scan sets Competition when empty and the timer was held up at the end (4.0-L)"
   }
   cuts {
     int id PK "NOT stable: regenerated on every save"

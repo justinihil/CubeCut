@@ -91,10 +91,10 @@ class ReferenceVideoTest {
             val end = findEndDisplay({ t -> video.at(t) }, video.duration, notes = notes)
             val sec = (System.nanoTime() - started - video.nanos) / 1e9
             val line = if (end == null) "$name: NOT READ (key ${key.first})" else {
-                val off = end.stopSec - key.second
                 if (parseTimeSeconds(end.text) != parseTimeSeconds(key.first)) problems.add("$name: read ${end.text}, key ${key.first}") else right++
-                "$name: ${end.text} (key ${key.first}) in ${end.agreeing} of ${end.pictures} pictures, first at %.2f; solve ends at %.2f (key %.2f, %+.2f s)%s"
-                    .format(Locale.ROOT, end.shownSec, end.stopSec, key.second, off, if (end.stillFound) "" else " GUESSED")
+                // (the cut is where the time was shown: how long after the solve ended; and where the report says the solve ended)
+                "$name: ${end.text} (key ${key.first}) in ${end.agreeing} of ${end.pictures} pictures, shown at %.2f = %.2f s after the solve (key %.2f); report: ended %s"
+                    .format(Locale.ROOT, end.shownSec, end.shownSec - key.second, key.second, end.solveEndSec?.let { "%.2f (%+.2f s)".format(Locale.ROOT, it, it - key.second) } ?: "not found")
             }
             println("END $line; ${"%.1f".format(Locale.ROOT, sec)} s without getting pictures; ${notes.joinToString("; ")}")
         }

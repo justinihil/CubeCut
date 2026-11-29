@@ -54,9 +54,10 @@ import kotlin.math.max
 
 /**
  * What came of it: [scan] and [numbers] (the box around the timer's numbers) when it was found; else [choices] = the numbers to ask about
- * (empty = no timer found). (4.0) [hint]: where this timer was, for the next video (TimerHint).
+ * (empty = no timer found). (4.0) [hint]: where this timer was, for the next video (TimerHint). (4.0-L) [atTheEnd]: the timer was held up
+ * to the camera at the end, so this is a competition video.
  */
-class AutoScanResult(val scan: ScanResult?, val numbers: Area?, val choices: List<TimerChoice>, val hint: TimerHint? = null)
+class AutoScanResult(val scan: ScanResult?, val numbers: Area?, val choices: List<TimerChoice>, val hint: TimerHint? = null, val atTheEnd: Boolean = false)
 
 /**
  * (4.0) How one Find solves went, for the progress panel's *Copy report* (owner, 2026-11-27: why one video takes longer than another).
@@ -104,7 +105,8 @@ fun frameTimeOf(source: GraySource, t: Double): Double = source.lastFrameSec().t
 
 /**
  * Finds the timer and then the solves. Solid digits first (csTimer); a seven-segment timer (QiYi) only when none of those was seen running;
- * a seven-segment one by its final times only when nothing else was found; (4.0-L) then one held up to the camera at the end of the video.
+ * a seven-segment one by its final times only when nothing else was found. (4.0-L) Before all of them, a timer held up to the camera at the
+ * end of the video: taken first when the video is about one solve long (a competition video), else only when nothing else was found.
  * [near]: the number the user chose, or null. [onProgress] gets (finding the timer?, percent).
  * Blocking; run it on Dispatchers.Default. [isCancelled] is polled; true stops it with [ScanCancelled].
  */
@@ -146,6 +148,21 @@ fun analyzeByItself(
                 if (p != null && frameW == 0) { frameW = p.frameW; frameH = p.frameH; timing.size = "${p.frameW} x ${p.frameH}" }
             }
         }
+        // (4.0-L, owner 2026-11-29) first: a timer held up to the camera at the end, taken when the video is about one solve long (a
+        // competition video): the usual search took 1 to 5 minutes on a phone on a patterned mat, and found nothing
+        val endFirst = if (near == null) {
+            val endStart = System.nanoTime()
+            findEndDisplay(pic, durationSec, isCancelled).also { timing.endSec = (System.nanoTime() - endStart) / 1e9 }
+        } else null
+        fun endResult(end: EndDisplay): AutoScanResult {
+            timing.timer = "shown at the end, after the solve: ${end.text}, read in ${end.agreeing} of ${end.pictures} pictures" +
+                    (end.solveEndSec?.let { "; the solve seems to have ended ${"%.1f".format(end.shownSec - it)} s before it was shown" } ?: "")
+            // (the cut is where the time was shown; all of it readable: the display is only meant to be seen at the end, so "keep it in
+            // view" would be wrong advice)
+            return AutoScanResult(ScanResult(listOf(FoundSolve(end.shownSec, end.text, END_NOTE, true)), 1.0), null, emptyList(), atTheEnd = true)
+        }
+        if (endFirst != null && fitsOneSolve(endFirst, durationSec)) return endResult(endFirst)
+        part()
         // (4.0) a timer chosen by the user is looked for where it was chosen, not where the one of the video before was
         val hinted = if (near == null) hint else null
         // (4.0) while looking for the timer, the bar shows the share of every place the search would look at if it found nothing, so it
@@ -209,18 +226,8 @@ fun analyzeByItself(
             part().let { (sec, pics) -> timing.scanSec = sec; timing.scanPictures = pics }
             return AutoScanResult(scan, grid.box(grid.decimals + 2), emptyList())
         }
-        // (4.0-L) last of all: a timer held up to the camera at the end of the video (competition videos), when nothing else was found
-        if (found.timer == null && found.choices.isEmpty()) {
-            val endStart = System.nanoTime()
-            val end = findEndDisplay(pic, durationSec, isCancelled)
-            timing.endSec = (System.nanoTime() - endStart) / 1e9
-            if (end != null) {
-                timing.timer = "shown at the end, after the solve: ${end.text}, read in ${end.agreeing} of ${end.pictures} pictures" +
-                        (if (end.stillFound) "" else "; where the solve ends is a guess")
-                // (all of it readable: the display is only meant to be seen at the end, so "keep it in view" would be wrong advice)
-                return AutoScanResult(ScanResult(listOf(FoundSolve(end.stopSec, end.text, END_NOTE, true)), 1.0), null, emptyList())
-            }
-        }
+        // (4.0-L) a timer held up at the end of a video longer than one solve: only when nothing else was found
+        if (found.timer == null && found.choices.isEmpty() && endFirst != null) return endResult(endFirst)
         if (found.timer == null && found.choices.isNotEmpty()) timing.timer = "two numbers ran: asks which one"
         val timer = found.timer ?: return AutoScanResult(null, null, found.choices)
         timing.timer = if (timer.held) "solid digits, by its final times" else "solid digits, running time with ${timer.runningDecimals} decimal" +

@@ -194,4 +194,18 @@ class ComputeClipsTest {
         val b = computeClips(tagged, 2.0, 3.0, 100.0)
         assertEquals(a.map { Triple(it.startSec, it.endSec, it.solveStartSec) }, b.map { Triple(it.startSec, it.endSec, it.solveStartSec) })
     }
+
+    /** (4.0-L) A solve read from a timer held up at the end starts END_EXTRA_BEFORE earlier, on top of any padding; other solves don't. */
+    @Test
+    fun aSolveReadAtTheEndGetsMoreBefore() {
+        val clip = computeClips(listOf(cut(30.0, "8.332", note = END_NOTE, scramble = false)), 2.5, 2.5, 40.0).single()
+        assertEquals(30.0 - 8.332 - 2.5 - END_EXTRA_BEFORE, clip.startSec, 1e-9)
+        assertEquals(32.5, clip.endSec, 1e-9)
+        // its own padding too
+        val own = computeClips(listOf(cut(30.0, "8.332", note = END_NOTE, scramble = false).copy(beforePad = 1.0)), 2.5, 2.5, 40.0).single()
+        assertEquals(30.0 - 8.332 - 1.0 - END_EXTRA_BEFORE, own.startSec, 1e-9)
+        // with the scramble the only clip starts at 0:00 anyway; another note changes nothing
+        assertEquals(0.0, computeClips(listOf(cut(30.0, "8.332", note = END_NOTE)), 2.5, 2.5, 40.0).single().startSec, 1e-9)
+        assertEquals(30.0 - 8.332 - 2.5, computeClips(listOf(cut(30.0, "8.332", note = "check it", scramble = false)), 2.5, 2.5, 40.0).single().startSec, 1e-9)
+    }
 }

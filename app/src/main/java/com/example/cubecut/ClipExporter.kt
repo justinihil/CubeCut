@@ -109,6 +109,7 @@ fun parseTimeSeconds(text: String): Double? {
  * instead, for its own clip only; a cut without one gets exactly the clip it got before per-clip buffers existed.
  *
  * Every clip ends [afterPad] seconds after the first frame that shows the time (the stop).
+ * (4.0-L) A solve read from a timer held up at the end (note END_NOTE) gets END_EXTRA_BEFORE more before it: its stop is a guess.
  *  - With the scramble (includeScramble = true): it starts where the PREVIOUS CUT ended (the first one at 0:00), whether or not
  *    that previous cut is switched on. So a solve you left out is never dragged into the next clip; its scramble is not
  *    included either. The start is never later than the solve start minus [beforePad], so the solve is always fully inside.
@@ -127,7 +128,7 @@ fun computeClips(items: List<CutItem>, beforePad: Double, afterPad: Double, dura
     for (i in order) {
         val item = items[i]
         if (!item.included && item.note.startsWith(LEFTOVER_NOTE_START)) continue   // same as deleted
-        val before = item.beforePad ?: beforePad
+        val before = (item.beforePad ?: beforePad) + (if (item.note == END_NOTE) END_EXTRA_BEFORE else 0.0)
         val after = item.afterPad ?: afterPad
         val end = if (durationSec > 0) min(item.stopSec + after, durationSec) else item.stopSec + after
         if (end - previousEnd < 1.0) continue          // two cuts too close together: skip the second one

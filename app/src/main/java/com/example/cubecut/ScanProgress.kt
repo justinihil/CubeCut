@@ -100,7 +100,7 @@ fun batchReportText(jobs: List<ScanJob>, installedMs: Long = 0L): String {
         out.add("   Finding the timer ${"%.1f".format(tm.findSec)} s" + (if (tm.segmentsSec > 0) " (seven segments ${"%.1f".format(tm.segmentsSec)} s)" else "") +
                 (if (tm.findPictures.isNotEmpty()) ": pictures ${tm.findPictures}" else ""))
         if (tm.lastCheckSec >= 0.05) out.add("   Last check (seven segments by final times) ${"%.1f".format(tm.lastCheckSec)} s")
-        if (tm.endSec >= 0.05) out.add("   Looking at the end (a timer held up after the solve) ${"%.1f".format(tm.endSec)} s")
+        if (tm.endSec >= 0.05) out.add("   Looking at the end first (a timer held up after the solve) ${"%.1f".format(tm.endSec)} s")
         if (tm.followSec > 0) out.add("   Following it ${"%.1f".format(tm.followSec)} s" + (if (tm.followPictures.isNotEmpty()) ": pictures ${tm.followPictures}" else ""))
         if (tm.scanSec > 0) out.add("   Scanning ${"%.1f".format(tm.scanSec)} s" + (if (tm.scanPictures.isNotEmpty()) ": pictures ${tm.scanPictures}" else ""))
         if (tm.closeSec >= 0.05) out.add("   Closing the video ${"%.1f".format(tm.closeSec)} s")

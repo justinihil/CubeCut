@@ -124,8 +124,7 @@ class EndDisplayTest {
         end!!
         assertEquals("8.332", end.text)
         assertTrue("first read at ${end.shownSec}", end.shownSec in 27.4..27.7)
-        assertTrue(end.stillFound)
-        assertEquals(22.0, end.stopSec, 0.25)
+        assertEquals(22.0, end.solveEndSec!!, 0.25)
     }
 
     @Test
@@ -168,7 +167,7 @@ class EndDisplayTest {
         var asked = 0
         assertNull(findEndDisplay({ t -> asked++; v(t) }, 30.0, notes = notes))
         assertEquals(listOf("the camera didn't move at the end"), notes)
-        assertTrue("$asked pictures", asked <= 60)
+        assertTrue("$asked pictures", asked <= 20)
     }
 
     @Test
@@ -179,6 +178,15 @@ class EndDisplayTest {
         // (shown for 0.03 s, after the last of the usual pictures: nothing)
         val w = video("5.097", displayFrom = 29.97)
         assertNull(findEndDisplay({ t -> w(t) }, 30.0))
+    }
+
+    @Test
+    fun goesFirstOnlyInAVideoAboutOneSolveLong() {
+        val end = EndDisplay("1:03.821", 85.3, 5, 30, 80.4)
+        assertTrue(fitsOneSolve(end, 86.2))
+        assertTrue(fitsOneSolve(end, 63.821 + 60.0))
+        assertTrue(!fitsOneSolve(end, 63.821 + 60.5))
+        assertTrue(!fitsOneSolve(EndDisplay("8.332", 20.0 * 60, 7, 24, null), 21.0 * 60))
     }
 
     @Test

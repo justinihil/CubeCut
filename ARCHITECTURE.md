@@ -148,7 +148,7 @@ Clips are never stored. Editor, Gallery and export all call `computeClips` on th
 | Hints where a solve may be missing | `MissedSolves.kt` (pure), `MissedHintCard.kt` (the card); `SessionStore.saveHints` / `setHintDismissed`; `hints` / `hintCard` in `EditorScreen` |
 | Finding, following and scanning a seven-segment timer | `SegmentFinder.kt`, `SegmentTracker.kt`, `SegmentGrid.kt`, `SegmentRows.kt`; the scan itself is `FinderScan.kt` |
 | A timer that hides its running time or shows whole seconds | `HeldFinder.kt`, `HeldScan.kt`; `FoundTimer.readHeld` |
-| A timer held up to the camera at the end (competition videos) | `EndDisplay.kt` (`findEndDisplay`), called last in `analyzeByItself` (`AutoScan.kt`); its line in *Copy report*: `ScanTiming.endSec` (`ScanProgress.kt`) |
+| A timer held up to the camera at the end (competition videos) | `EndDisplay.kt` (`findEndDisplay`, `fitsOneSolve`), called first in `analyzeByItself` (`AutoScan.kt`); its line in *Copy report*: `ScanTiming.endSec` (`ScanProgress.kt`) |
 | Finding the timer; the question which one | `TimerFinder.kt`, `FinderScan.kt`; `AutoScan.kt` (glue and dialog); `SessionStore.saveFoundTimer` / `timerPlaceOf` |
 | Where frames come from, decoder speed | `FrameSource.kt` (`openFrameSource`, `calibrate`) |
 | Clip start/end, scramble, buffers | `computeClips` and `parseTimeSeconds` in `ClipExporter.kt`; one clip's own buffers: `PadEditor` (`ClipSettings.kt`) in the Edit window and the viewer sheet (`ClipViewer.setPads`, then *Re-export now?* and the old file's trash warning) |

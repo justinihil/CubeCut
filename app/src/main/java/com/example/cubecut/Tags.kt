@@ -37,6 +37,9 @@ const val NORMAL_CATEGORY = "Normal"
 /** (4.0-F) Where a video was filmed (owner, 2026-11-26). Fixed choices; "Other" is one of them, not a typed name. */
 val PLACES = listOf("Home", "Competition", "Other")
 
+/** (4.0-L) The place a video gets when its timer was held up to the camera at the end (AnalysisQueue). */
+const val COMPETITION = "Competition"
+
 /**
  * (4.0-F) Every kind of tag, in the order the tag window shows them. Each says:
  * - [label]: its name in the app;

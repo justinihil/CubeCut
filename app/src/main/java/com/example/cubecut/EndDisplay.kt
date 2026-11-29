@@ -23,9 +23,13 @@ import kotlin.math.sqrt
 // (4.0-L) A timer shown at the END of the video (owner, 2026-11-29: competition videos). The timer, a Stackmat, can't be read while you
 // solve: it is small and behind your hands. After the solve you pick up the phone and hold it over the display. So:
 //  - the time is read in the last seconds, close up, with the seven-segment reader (SegmentRows, SegmentGrid), several pictures agreeing;
-//  - the end of the solve is where the picture first stopped looking like the still scene of the solve: your hands go to the timer and
-//    the cube is put down, then the phone is picked up. The display can't tell it, so the solve is listed to be checked.
-// It runs only when Find solves found nothing else (AutoScan). One solve per video.
+//  - the cut is the first picture the time is read in, as a session's cut is the first frame that shows the final time (owner): the clip
+//    ends on the display, with the padding after it, and starts END_EXTRA_BEFORE earlier than its padding says, to hold the solve;
+//  - for the report only: where the solve ended, where the picture first stopped looking like the still scene of the solve (your hands go
+//    to the timer, the cube is put down, then the phone is picked up).
+// (owner, 2026-11-29) It goes first, before the usual search, and is taken when the video is about one solve long (fitsOneSolve): the usual
+// search took 1 to 5 minutes on a phone on a patterned mat and found nothing. Otherwise it is kept for when the usual search finds nothing.
+// One solve per video.
 
 /** The display is looked for in the last this many seconds of the video, one picture every [END_STEP]. Some show it for only 0.3 s. */
 private const val END_LOOK_SEC = 3.0
@@ -92,30 +96,58 @@ private const val STILL_MORE = 4.0
 private const val MOVED = 2
 private const val MOVED_OF = 5
 
-/** When nothing still is found before the display: the solve ended about this long before it (3 to 5 s in 12 videos). */
-private const val END_TYPICAL_GAP = 3.5
+/**
+ * Whether the camera moved is looked at with small pictures this far apart (20 pictures); the closer ones above only for a display that
+ * was read, for the report. It runs on every video now, so it must cost little.
+ */
+private const val MOVED_STEP = 0.6
 
-/** Note on the solve: the end of the solve is a guess. */
-const val END_NOTE = "time read at the end - check where the solve ends"
+/** The display is read in the last this many seconds first; only when something is read there, in all of [END_LOOK_SEC]. */
+private const val PROBE_SEC = 1.0
+
+/**
+ * (owner, 2026-11-29) A display read first is taken when the video is at most the time read and this much more: about one solve long
+ * (12 competition videos: 13 to 31 s more). A session of many solves is longer, and its usual search goes first.
+ */
+private const val ONE_SOLVE_MORE = 60.0
+
+/**
+ * Note on the solve: when it started is a guess. It is stored with the cut, and computeClips knows such a solve by it: never change it.
+ * (Debug build 1090f67 wrote "time read at the end - check where the solve ends"; its cuts were at the guessed end of the solve.)
+ */
+const val END_NOTE = "time read when shown at the end - check the clip holds the whole solve"
+
+/**
+ * (owner, 2026-11-29) A clip of such a solve starts this much earlier than its padding says: its cut is where the time was shown, about
+ * this long after the solve ended (12 competition videos: 2.9 to 7.0 s, 4.0 on average; assumed: you show it as soon as you can). With
+ * the scramble a one-solve clip starts at 0:00 anyway.
+ */
+const val END_EXTRA_BEFORE = 4.0
 
 /**
  * The time a timer shows at the end of a video ([text], e.g. "8.332" or "1:03.821"), read in [agreeing] of [pictures] pictures, first at
- * [shownSec]; and [stopSec], where the solve is thought to end. [stillFound]: false when that is only a guess from [shownSec].
+ * [shownSec] (the cut). For the report: [solveEndSec], where the solve seems to have ended; null when no still picture was found.
  */
-class EndDisplay(val text: String, val shownSec: Double, val agreeing: Int, val pictures: Int, val stopSec: Double, val stillFound: Boolean)
+class EndDisplay(val text: String, val shownSec: Double, val agreeing: Int, val pictures: Int, val solveEndSec: Double?)
+
+/** Is a video of [durationSec] seconds about one solve long, for the time [end] shows? Then that display goes before the usual search. */
+fun fitsOneSolve(end: EndDisplay, durationSec: Double): Boolean {
+    val seconds = parseTimeSeconds(end.text) ?: return false
+    return durationSec <= seconds + ONE_SOLVE_MORE
+}
 
 /**
  * A timer held up to the camera at the end of the video, or null. [pic] gives the pictures. Throws [ScanCancelled] when [isCancelled]
- * says so. Costs about 60 small pictures when the camera didn't move at the end, and 24 pictures read more when it did. [notes] gets
- * what was read, for the report.
+ * says so. Costs 20 small pictures when the camera didn't move at the end, 8 pictures read more when it did, and when something is read
+ * in the last second, 16 more and 60 small ones for the report. [notes] gets what was read, for the report.
  */
 fun findEndDisplay(pic: PicAt, durationSec: Double, isCancelled: () -> Boolean = { false }, notes: MutableList<String> = ArrayList()): EndDisplay? {
     fun at(t: Double): GrayPic? {
         if (isCancelled()) throw ScanCancelled()
         return pic.at(t)
     }
-    val still = StillScene.of(durationSec) { t -> at(t)?.shrunk(STILL_SHRINK) } ?: return null
-    if (!still.movedAtTheEnd()) { notes.add("the camera didn't move at the end"); return null }
+    val quick = StillScene.of(durationSec, MOVED_STEP) { t -> at(t)?.shrunk(STILL_SHRINK) } ?: return null
+    if (!quick.movedAtTheEnd()) { notes.add("the camera didn't move at the end"); return null }
 
     val votes = LinkedHashMap<String, Int>()
     val firstSeen = HashMap<String, Double>()
@@ -132,11 +164,11 @@ fun findEndDisplay(pic: PicAt, durationSec: Double, isCancelled: () -> Boolean =
             if (t < (firstSeen[r] ?: Double.MAX_VALUE)) firstSeen[r] = t
         }
     }
-    var t = from
-    while (t < durationSec - 1e-6) {
-        read(t)
-        t += END_STEP
-    }
+    val times = generateSequence(from) { it + END_STEP }.takeWhile { it < durationSec - 1e-6 }.toList()
+    // the last second first: a camera that moved at the end mostly shows nothing there
+    for (u in times.filter { it >= durationSec - PROBE_SEC }) read(u)
+    if (votes.isEmpty()) { notes.add("nothing read in the last second"); return null }
+    for (u in times.filter { it < durationSec - PROBE_SEC }) read(u)
     // a display seen for a moment only (0.3 s): the frames next to the pictures that read something are read too
     if ((votedTime(votes)?.second ?: 0) < END_AGREE) {
         for (seen in readAt.toList()) for (k in 1..CLOSER_FRAMES) for (side in listOf(-1, 1)) {
@@ -148,8 +180,9 @@ fun findEndDisplay(pic: PicAt, durationSec: Double, isCancelled: () -> Boolean =
     val (text, agreeing) = votedTime(votes) ?: return null
     if (agreeing < END_AGREE) return null
     val shown = firstSeen.filterKeys { supports(it, text) }.values.min()
-    val stop = still.endBefore(shown)
-    return EndDisplay(text, shown, agreeing, pictures, stop ?: max(0.0, shown - END_TYPICAL_GAP), stop != null)
+    // (for the report: where the solve seems to have ended)
+    val still = StillScene.of(durationSec, STILL_STEP) { u -> at(u)?.shrunk(STILL_SHRINK) }
+    return EndDisplay(text, shown, agreeing, pictures, still?.endBefore(shown))
 }
 
 // ---------------------------------------------------------------------------------------
@@ -274,14 +307,17 @@ internal class StillScene(val times: DoubleArray, val away: DoubleArray, val lim
     }
 
     companion object {
-        /** From [small] (a small picture at a second, or null) over the end of a video of [durationSec] seconds; null if too few pictures. */
-        fun of(durationSec: Double, small: (Double) -> GrayPic?): StillScene? {
+        /**
+         * From [small] (a small picture at a second, or null) every [step] seconds over the end of a video of [durationSec] seconds; null if
+         * too few pictures.
+         */
+        fun of(durationSec: Double, step: Double, small: (Double) -> GrayPic?): StillScene? {
             val times = ArrayList<Double>()
             val pics = ArrayList<GrayPic>()
             var t = max(0.0, durationSec - STILL_BACK)
             while (t < durationSec - 1e-6) {
                 small(t)?.let { p -> if (pics.isEmpty() || (p.w == pics[0].w && p.h == pics[0].h)) { times.add(t); pics.add(p) } }
-                t += STILL_STEP
+                t += step
             }
             val calm = times.indices.filter { times[it] <= durationSec - STILL_UNTIL }
             if (calm.size < 5 || pics.size < calm.size + MOVED_OF) return null

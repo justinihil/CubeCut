@@ -15,7 +15,7 @@ Notes on history:
 The saved data is upgraded to database v12 on first start.
 
 ### Added
-- **Competition videos:** when the timer is only shown at the end (you pick up the phone and hold it over the Stackmat after the solve), *Find solves* reads the time there and lists the solve, marked to check where it ends.
+- **Competition videos:** when the timer is only shown at the end (you pick up the phone and hold it over the Stackmat after the solve), *Find solves* reads the time there first and lists the solve, marked to check; its clip ends on the display and starts 4 s earlier than your padding, and the video's place becomes *Competition* if you hadn't set one.
 - **Import several videos at once.** Each new video goes to the Sessions tab and *Find solves* starts on it by itself, one after another. Videos imported before are skipped and counted (with one video, *Imported before* asks as before).
 - **Progress panel** above the tabs: one slim line for what is left ("1 scanning, 3 waiting · 34%", also in the notification), each video's own bar on its card; *Cancel all*, and *Scan again* for a cancelled video; tap it for every video and how it ended, with *Choose* (which number is the timer), *Add by hand* (timer not found), *Open* and *Cancel*. Results stay until *Clear finished*.
 - Session cards say **Waiting to scan**, **Finding solves 40%**, **Timer not found** or **Choose the timer**. Waiting scans start again after the app was closed.

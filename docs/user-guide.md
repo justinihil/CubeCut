@@ -31,7 +31,7 @@ If the timer can't be read, nothing is blocked. You can always add solves by han
 
 A video of one solve (a competition attempt, for example) is imported like any other. CubeCut finds its solve and cuts it like any solve, so its clip is exported as a copy, and a penalty renames that copy. To save space, delete the original afterwards (*Delete video*: the clip keeps playing from the copy). If its timer isn't found, add the solve by hand in the editor.
 
-**Competition videos.** After the solve, pick up the phone and hold it over the Stackmat's display for a second or two before you stop recording. CubeCut reads the time there and lists the solve with a *check* badge: where the solve ends is estimated, so look at it once in the editor.
+**Competition videos.** After the solve, pick up the phone and hold it over the Stackmat's display for a second or two before you stop recording. CubeCut reads the time there and lists the solve with a *check* badge. The clip ends on the display, and starts 4 s earlier than your padding so it holds the whole solve; look at it once in the editor. Show the timer as soon as you can after the solve. The video's place is set to *Competition* if you hadn't set one.
 
 The **Sessions** tab's switch shows **All**, **Sessions** or **Single solves** (every video with one solve). The Clips tab's *Filter* switches single solves on or off together.
 

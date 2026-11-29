@@ -453,6 +453,8 @@ object AnalysisQueue {
     private fun saveScan(app: Context, job: ScanJob, auto: AutoScanResult, report: ScanResult, started: Long): ScanOutcome? {
         val f = SessionStore.getFootage(app, job.footageId) ?: return null
         auto.numbers?.let { try { SessionStore.saveFoundTimer(app, f.id, it) } catch (e: Exception) { } }
+        // (4.0-L, owner 2026-11-29) a timer held up at the end means a competition video: its place, unless one was set
+        if (auto.atTheEnd && f.place.isEmpty()) try { SessionStore.updateFootageCubePlace(app, f.id, null, COMPETITION) } catch (e: Exception) { }
         val saved = SessionStore.loadCuts(app, f.id)
         // (4.0) a time already on the timer when the video began is no solve: it is dropped here, not listed (owner, 2026-11-27)
         val found = withoutLeftovers(report.solves.map { r -> normalizeIncluded(CutItem(r.stopSec, r.timeText, r.include, r.note, f.scrambleAll)) })
