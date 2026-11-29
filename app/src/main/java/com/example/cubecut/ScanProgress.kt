@@ -100,6 +100,7 @@ fun batchReportText(jobs: List<ScanJob>, installedMs: Long = 0L): String {
         out.add("   Finding the timer ${"%.1f".format(tm.findSec)} s" + (if (tm.segmentsSec > 0) " (seven segments ${"%.1f".format(tm.segmentsSec)} s)" else "") +
                 (if (tm.findPictures.isNotEmpty()) ": pictures ${tm.findPictures}" else ""))
         if (tm.lastCheckSec >= 0.05) out.add("   Last check (seven segments by final times) ${"%.1f".format(tm.lastCheckSec)} s")
+        if (tm.endSec >= 0.05) out.add("   Looking at the end (a timer held up after the solve) ${"%.1f".format(tm.endSec)} s")
         if (tm.followSec > 0) out.add("   Following it ${"%.1f".format(tm.followSec)} s" + (if (tm.followPictures.isNotEmpty()) ": pictures ${tm.followPictures}" else ""))
         if (tm.scanSec > 0) out.add("   Scanning ${"%.1f".format(tm.scanSec)} s" + (if (tm.scanPictures.isNotEmpty()) ": pictures ${tm.scanPictures}" else ""))
         if (tm.closeSec >= 0.05) out.add("   Closing the video ${"%.1f".format(tm.closeSec)} s")
@@ -108,7 +109,7 @@ fun batchReportText(jobs: List<ScanJob>, installedMs: Long = 0L): String {
         // (4.0) whatever no line above holds, so a gap can't hide (owner, 2026-11-28)
         // (4.0) the parts are timed with a clock that stops while the phone sleeps; "Took" goes on (ADR-0019)
         if (tm.asleepSec >= 0.5) out.add("   Phone asleep ${"%.1f".format(tm.asleepSec)} s (the scan stood still meanwhile)")
-        val lines = waitSec + tm.readySec + tm.findSec + tm.lastCheckSec + tm.followSec + tm.scanSec + tm.closeSec + tm.backSec + tm.saveSec + tm.asleepSec
+        val lines = waitSec + tm.readySec + tm.findSec + tm.lastCheckSec + tm.endSec + tm.followSec + tm.scanSec + tm.closeSec + tm.backSec + tm.saveSec + tm.asleepSec
         if (took - lines >= 0.5) out.add("   In none of these lines ${"%.1f".format(took - lines)} s")
         heatText(tm)?.let { out.add("   $it") }
         out.add("   ${tm.pictures} pictures; source: ${tm.source}")

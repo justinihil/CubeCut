@@ -71,6 +71,7 @@ class ScanTiming {
     var findSec = 0.0
     var segmentsSec = 0.0               // (4.0) of findSec: looking for a seven-segment timer
     var lastCheckSec = 0.0              // (4.0) a seven-segment timer by its final times, after the search
+    var endSec = 0.0                    // (4.0-L) then a timer held up to the camera at the end of the video (EndDisplay.kt)
     var saveSec = 0.0                   // (4.0) after the scan: saving the solves and the places to check
     // (4.0) the rest of the time a video took (owner, 2026-11-28: up to 434 s were in no line of the report)
     var enteredMs = 0L                  // when Find solves really began (waiting for a thread before)
@@ -103,7 +104,7 @@ fun frameTimeOf(source: GraySource, t: Double): Double = source.lastFrameSec().t
 
 /**
  * Finds the timer and then the solves. Solid digits first (csTimer); a seven-segment timer (QiYi) only when none of those was seen running;
- * a seven-segment one by its final times only when nothing else was found.
+ * a seven-segment one by its final times only when nothing else was found; (4.0-L) then one held up to the camera at the end of the video.
  * [near]: the number the user chose, or null. [onProgress] gets (finding the timer?, percent).
  * Blocking; run it on Dispatchers.Default. [isCancelled] is polled; true stops it with [ScanCancelled].
  */
@@ -207,6 +208,18 @@ fun analyzeByItself(
             )
             part().let { (sec, pics) -> timing.scanSec = sec; timing.scanPictures = pics }
             return AutoScanResult(scan, grid.box(grid.decimals + 2), emptyList())
+        }
+        // (4.0-L) last of all: a timer held up to the camera at the end of the video (competition videos), when nothing else was found
+        if (found.timer == null && found.choices.isEmpty()) {
+            val endStart = System.nanoTime()
+            val end = findEndDisplay(pic, durationSec, isCancelled)
+            timing.endSec = (System.nanoTime() - endStart) / 1e9
+            if (end != null) {
+                timing.timer = "shown at the end, after the solve: ${end.text}, read in ${end.agreeing} of ${end.pictures} pictures" +
+                        (if (end.stillFound) "" else "; where the solve ends is a guess")
+                // (all of it readable: the display is only meant to be seen at the end, so "keep it in view" would be wrong advice)
+                return AutoScanResult(ScanResult(listOf(FoundSolve(end.stopSec, end.text, END_NOTE, true)), 1.0), null, emptyList())
+            }
         }
         if (found.timer == null && found.choices.isNotEmpty()) timing.timer = "two numbers ran: asks which one"
         val timer = found.timer ?: return AutoScanResult(null, null, found.choices)

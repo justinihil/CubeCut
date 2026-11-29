@@ -70,6 +70,50 @@ class ReferenceVideoTest {
         return videos
     }
 
+    /**
+     * (4.0-L) A timer held up to the camera at the end (competition videos in `competition/`, their keys in `competition/keys.txt`): the time
+     * read, never a wrong one, and how far the end of the solve is from where hands went to the timer. CUBECUT_REF_END=1 (or a part of the
+     * names). With CUBECUT_REF_END_OTHERS=1 also every other video (the reference videos, the not-found ones): it must find nothing there.
+     */
+    @Test
+    fun readsTimersShownAtTheEnd() {
+        val wanted = System.getenv("CUBECUT_REF_END").orEmpty()
+        assumeTrue("set CUBECUT_REF_END=1 to run", wanted.isNotEmpty())
+        val keys = File(dir, "competition/keys.txt").readLines().filter { it.isNotBlank() && !it.startsWith("#") }
+            .map { it.trim().split(Regex("\\s+")) }.associate { it[0] to Pair(it[1], it[2].toDouble()) }
+        val problems = ArrayList<String>()
+        var right = 0
+        for ((name, key) in keys.toSortedMap()) {
+            if (wanted != "1" && wanted !in name) continue
+            val video = FfmpegVideo(File(dir, "competition/$name.mp4"))
+            val started = System.nanoTime()
+            val notes = ArrayList<String>()
+            val end = findEndDisplay({ t -> video.at(t) }, video.duration, notes = notes)
+            val sec = (System.nanoTime() - started - video.nanos) / 1e9
+            val line = if (end == null) "$name: NOT READ (key ${key.first})" else {
+                val off = end.stopSec - key.second
+                if (parseTimeSeconds(end.text) != parseTimeSeconds(key.first)) problems.add("$name: read ${end.text}, key ${key.first}") else right++
+                "$name: ${end.text} (key ${key.first}) in ${end.agreeing} of ${end.pictures} pictures, first at %.2f; solve ends at %.2f (key %.2f, %+.2f s)%s"
+                    .format(Locale.ROOT, end.shownSec, end.stopSec, key.second, off, if (end.stillFound) "" else " GUESSED")
+            }
+            println("END $line; ${"%.1f".format(Locale.ROOT, sec)} s without getting pictures; ${notes.joinToString("; ")}")
+        }
+        println("END right $right of ${keys.count { wanted == "1" || wanted in it.key }}")
+        if (System.getenv("CUBECUT_REF_END_OTHERS") == "1") {
+            // (a copy of a competition video, "slow not found.mp4", is one of them)
+            val sizes = File(dir, "competition").listFiles().orEmpty().map { it.length() }.toSet()
+            val others = dir.listFiles { f -> f.name.endsWith(".mp4") && f.length() !in sizes }.orEmpty().sortedBy { it.name }
+            for (f in others) {
+                val video = FfmpegVideo(f)
+                val notes = ArrayList<String>()
+                val end = findEndDisplay({ t -> video.at(t) }, video.duration, notes = notes)
+                println("END OTHER ${f.name}: ${end?.text ?: "nothing"}; ${notes.joinToString("; ")}")
+                if (end != null) problems.add("${f.name}: found ${end.text} at the end")
+            }
+        }
+        assertTrue(problems.joinToString("\n"), problems.isEmpty())
+    }
+
     @Test
     fun findsLearnsAndScansWithoutBeingToldAnything() {
         val problems = ArrayList<String>()

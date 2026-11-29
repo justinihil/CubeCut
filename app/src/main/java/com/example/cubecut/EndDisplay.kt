@@ -1,0 +1,307 @@
+/*
+ * CubeCut - cuts a speedcubing session video into one clip per solve.
+ * Copyright (C) 2026 DadCuber
+ *
+ * This program is free software: you can redistribute it and/or modify it under the terms of the
+ * GNU General Public License as published by the Free Software Foundation, version 3 of the License,
+ * with the additional terms in NOTICE.md (GPL section 7): the author credit must stay in the app's
+ * About window, and changed versions must be marked as changed.
+ *
+ * This program is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without
+ * even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU General
+ * Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License along with this program (the
+ * LICENSE file). If not, see <https://www.gnu.org/licenses/>.
+ */
+package com.example.cubecut
+
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.sqrt
+
+// (4.0-L) A timer shown at the END of the video (owner, 2026-11-29: competition videos). The timer, a Stackmat, can't be read while you
+// solve: it is small and behind your hands. After the solve you pick up the phone and hold it over the display. So:
+//  - the time is read in the last seconds, close up, with the seven-segment reader (SegmentRows, SegmentGrid), several pictures agreeing;
+//  - the end of the solve is where the picture first stopped looking like the still scene of the solve: your hands go to the timer and
+//    the cube is put down, then the phone is picked up. The display can't tell it, so the solve is listed to be checked.
+// It runs only when Find solves found nothing else (AutoScan). One solve per video.
+
+/** The display is looked for in the last this many seconds of the video, one picture every [END_STEP]. Some show it for only 0.3 s. */
+private const val END_LOOK_SEC = 3.0
+private const val END_STEP = 0.125
+
+/**
+ * Pictures are read this many times smaller. The display is held up close (digits 100 to 190 px), and its segments are separate pieces
+ * with gaps between them: at half size more of them join, more pictures are read, and it is 2.5 times quicker (12 competition videos:
+ * 8 read instead of 7).
+ */
+private const val END_SHRINK = 2
+
+/** A row of digits lower than this share of the picture's width isn't a display held up close. */
+private const val END_MIN_DIGIT = 0.04
+
+/**
+ * A read's decimal point must leave at least this gap, in shares of the digits' pitch (about 0.2 on a Stackmat). A drawn 6.821 was read
+ * as 8.21 by a grid without one.
+ */
+private const val END_POINT_GAP = 0.08
+
+/** As SegmentFinder's ROW_WORTH: rows less like digits than this aren't read. And at most this many rows a picture. */
+private const val END_ROW_WORTH = 0.72
+private const val END_ROWS_CHECKED = 24
+
+/** The time must be read in at least this many pictures. One picture alone read a wrong time in 4 of 12 videos. */
+private const val END_AGREE = 2
+
+/**
+ * When fewer agree, this many frames on each side of a picture that read something are read too, this far apart: a display that was held
+ * up for 0.3 s at the very end falls between the pictures above.
+ */
+private const val CLOSER_FRAMES = 3
+private const val CLOSER_STEP = 1.0 / 30
+
+/** Minutes: the colon between them and the seconds is this much wider than a digit's place, in shares of the digits' pitch. */
+private const val COLON_MIN = 0.06
+private const val COLON_MAX = 0.72
+
+/**
+ * A digit left of the units (tens, minutes) must be at least this dark, per lit segment, compared with the units and decimals: a
+ * Stackmat also shows its unlit segments, faintly (0.4 as dark in 1:03.821), and at an angle more (a drawn "8.332" with them at 0.4 was
+ * read "88.332"). And at least this like a digit: a lone "1" is thin and fits its shape only about 0.5 (1:03.821).
+ */
+private const val LIT = 0.75f
+private const val MINUTE_LIKE = 0.45f
+
+// the end of the solve
+/** The still scene is looked at from this long before the end of the video, one small picture every [STILL_STEP], [STILL_SHRINK] times smaller. */
+private const val STILL_BACK = 12.0
+private const val STILL_STEP = 0.2
+private const val STILL_SHRINK = 8
+
+/** The still scene: each pixel's middle value over the small pictures from [STILL_BACK] to this long before the end. */
+private const val STILL_UNTIL = 6.0
+
+/**
+ * A picture is still when its pixels differ from the still scene by no more than twice the usual difference, or the usual plus this
+ * much (0..255). Most pixels change once the cube is put down and the hands go to the timer; the hands of the solve alone don't.
+ */
+private const val STILL_MORE = 4.0
+
+/** The camera moved at the end when this many of the last [MOVED_OF] small pictures aren't still. Else the display isn't looked for. */
+private const val MOVED = 2
+private const val MOVED_OF = 5
+
+/** When nothing still is found before the display: the solve ended about this long before it (3 to 5 s in 12 videos). */
+private const val END_TYPICAL_GAP = 3.5
+
+/** Note on the solve: the end of the solve is a guess. */
+const val END_NOTE = "time read at the end - check where the solve ends"
+
+/**
+ * The time a timer shows at the end of a video ([text], e.g. "8.332" or "1:03.821"), read in [agreeing] of [pictures] pictures, first at
+ * [shownSec]; and [stopSec], where the solve is thought to end. [stillFound]: false when that is only a guess from [shownSec].
+ */
+class EndDisplay(val text: String, val shownSec: Double, val agreeing: Int, val pictures: Int, val stopSec: Double, val stillFound: Boolean)
+
+/**
+ * A timer held up to the camera at the end of the video, or null. [pic] gives the pictures. Throws [ScanCancelled] when [isCancelled]
+ * says so. Costs about 60 small pictures when the camera didn't move at the end, and 24 pictures read more when it did. [notes] gets
+ * what was read, for the report.
+ */
+fun findEndDisplay(pic: PicAt, durationSec: Double, isCancelled: () -> Boolean = { false }, notes: MutableList<String> = ArrayList()): EndDisplay? {
+    fun at(t: Double): GrayPic? {
+        if (isCancelled()) throw ScanCancelled()
+        return pic.at(t)
+    }
+    val still = StillScene.of(durationSec) { t -> at(t)?.shrunk(STILL_SHRINK) } ?: return null
+    if (!still.movedAtTheEnd()) { notes.add("the camera didn't move at the end"); return null }
+
+    val votes = LinkedHashMap<String, Int>()
+    val firstSeen = HashMap<String, Double>()
+    val readAt = ArrayList<Double>()
+    var pictures = 0
+    val from = max(0.0, durationSec - END_LOOK_SEC)
+    fun read(t: Double) {
+        val g = at(t)?.shrunk(END_SHRINK) ?: return
+        pictures++
+        val reads = endReads(g)
+        if (reads.isNotEmpty()) readAt.add(t)
+        for (r in reads) {
+            votes[r] = (votes[r] ?: 0) + 1
+            if (t < (firstSeen[r] ?: Double.MAX_VALUE)) firstSeen[r] = t
+        }
+    }
+    var t = from
+    while (t < durationSec - 1e-6) {
+        read(t)
+        t += END_STEP
+    }
+    // a display seen for a moment only (0.3 s): the frames next to the pictures that read something are read too
+    if ((votedTime(votes)?.second ?: 0) < END_AGREE) {
+        for (seen in readAt.toList()) for (k in 1..CLOSER_FRAMES) for (side in listOf(-1, 1)) {
+            val u = seen + side * k * CLOSER_STEP
+            if (u >= from && u < durationSec - 1e-6) read(u)
+        }
+    }
+    notes.add("read at the end: " + votes.entries.joinToString(", ") { "${it.key} x${it.value}" }.ifEmpty { "nothing" })
+    val (text, agreeing) = votedTime(votes) ?: return null
+    if (agreeing < END_AGREE) return null
+    val shown = firstSeen.filterKeys { supports(it, text) }.values.min()
+    val stop = still.endBefore(shown)
+    return EndDisplay(text, shown, agreeing, pictures, stop ?: max(0.0, shown - END_TYPICAL_GAP), stop != null)
+}
+
+// ---------------------------------------------------------------------------------------
+// reading the display
+// ---------------------------------------------------------------------------------------
+
+/** The digits of a time without its colon: "1:03.821" -> "103.821". */
+private fun digitsOf(s: String) = s.replace(":", "")
+
+/** [read] counts for [time]: it is the same, or its end ("3.821" of "1:03.821", "8.586" of "18.586": a first digit wasn't read). */
+private fun supports(read: String, time: String): Boolean =
+    read == time || (digitsOf(time).length > digitsOf(read).length && digitsOf(time).endsWith(digitsOf(read)))
+
+/** The time most pictures agree on, counting shorter reads of its end; on a tie the longer time. With how many pictures. */
+internal fun votedTime(votes: Map<String, Int>): Pair<String, Int>? =
+    votes.keys.map { x -> Pair(x, votes.entries.sumOf { (y, n) -> if (supports(y, x)) n else 0 }) }
+        .maxWithOrNull(compareBy<Pair<String, Int>> { it.second }.thenBy { it.first.length })
+
+private class EndRead(val text: String, val height: Double, val box: Area)
+
+/** The times one picture shows. Where two reads overlap, only the one with taller digits is kept: the other read part of its digits. */
+private fun endReads(g: GrayPic): List<String> {
+    val all = ArrayList<EndRead>()
+    // (a patterned mat makes hundreds of rows of 1s; a display held up close is big)
+    val rows = segmentRows(g).filter { it.score >= END_ROW_WORTH && it.height >= END_MIN_DIGIT * g.w && !it.text.all { c -> c == '1' } }
+    for (row in rows.take(END_ROWS_CHECKED)) {
+        val grid = SegmentGrid.through(row)?.widenedIn(g) ?: continue
+        val (r, here) = heldSegmentRow(grid, g) ?: continue
+        if (here.gap < END_POINT_GAP * here.pitch) continue
+        all.add(EndRead(withMinutes(onlyLit(r.text, here, g), here, g), here.height, Area(r.left, r.top, r.right, r.bottom)))
+    }
+    val kept = ArrayList<EndRead>()
+    for (a in all.sortedByDescending { it.height }) {
+        if (kept.none { k -> k.text == a.text || (a.box.left < k.box.right && k.box.left < a.box.right && a.box.top < k.box.bottom && k.box.top < a.box.bottom) }) kept.add(a)
+    }
+    return kept.map { it.text }
+}
+
+/**
+ * How much contrast each digit has when its segments are one unit dark: a 1 has few dark pixels, so less contrast than an 8 that is as
+ * dark. (The place is the digit with 4 pixels around it, SegmentGrid's ROOM.)
+ */
+private val SPREAD: FloatArray by lazy {
+    val out = FloatArray(10)
+    for ((d, s) in SEGMENT_DIGITS) {
+        val p = drawnDigit(s).sum() / ((SEG_W + 8) * (SEG_H + 8))
+        out[d] = max(out[d], sqrt(p * (1 - p)))
+    }
+    out
+}
+
+/** How dark the lit segments of [place] are, the same for every digit. */
+private fun darkness(place: PlaceRead): Float = place.contrast / SPREAD[place.digit]
+
+/** How dark the units and decimals of [places] are, typically. */
+private fun typicalDarkness(places: List<PlaceRead>, decimals: Int): Float =
+    places.take(decimals + 1).map { darkness(it) }.sorted().let { it[it.size / 2] }
+
+/** Is [place] a lit digit, as dark as the units and decimals ([typical])? */
+private fun isLit(place: PlaceRead, typical: Float): Boolean = place.likeness >= MINUTE_LIKE && darkness(place) >= LIT * typical
+
+/** [text] without the digits left of the units that aren't lit (the faint unlit segments of a Stackmat, read as an 8), and all before them. */
+private fun onlyLit(text: String, grid: SegmentGrid, g: GrayPic): String {
+    val whole = text.substringBefore('.')
+    if (whole.length <= 1) return text
+    val dec = grid.decimals
+    val places = grid.read(g, dec + whole.length)
+    val typical = typicalDarkness(places, dec)
+    var keep = 1
+    while (keep < whole.length && isLit(places[dec + keep], typical)) keep++
+    return whole.takeLast(keep) + "." + text.substringAfter('.')
+}
+
+/**
+ * [text] with the minutes in front, if a lit digit stands left of the seconds behind a colon; else [text]. The tens of seconds may be
+ * blank (a Stackmat shows "1: 3.821").
+ */
+private fun withMinutes(text: String, grid: SegmentGrid, g: GrayPic): String {
+    val whole = text.substringBefore('.')
+    if (whole.length > 2) return text
+    val dec = grid.decimals
+    val places = grid.read(g, dec + 2)
+    val typical = typicalDarkness(places, dec)
+    val tens = places[dec + 1]
+    val tensLit = isLit(tens, typical)
+    if (tensLit && (tens.likeness < 0.55f || tens.digit > 5)) return text
+    var best: PlaceRead? = null
+    var k = COLON_MIN
+    while (k <= COLON_MAX + 1e-9) {
+        val m = grid.copy(right = grid.right - grid.pitch * k).read(g, dec + 3)[dec + 2]
+        if (m.digit != 0 && isLit(m, typical) && (best == null || m.likeness > best.likeness)) best = m
+        k += COLON_MIN
+    }
+    val minutes = best ?: return text
+    val seconds = if (whole.length == 1) "${if (tensLit) tens.digit else 0}$whole" else whole
+    return "${minutes.digit}:$seconds.${text.substringAfter('.')}"
+}
+
+// ---------------------------------------------------------------------------------------
+// the end of the solve
+// ---------------------------------------------------------------------------------------
+
+/**
+ * Small pictures of the last [STILL_BACK] seconds ([times]), and how far each one is from the still scene of the solve ([away]: the
+ * middle of its pixels' differences, so hands in part of the picture don't count). [limit]: up to this, a picture is still.
+ */
+internal class StillScene(val times: DoubleArray, val away: DoubleArray, val limit: Double) {
+    /** Did the camera move (or a hand cover it) at the very end? */
+    fun movedAtTheEnd(): Boolean = away.takeLast(MOVED_OF).count { it > limit } >= MOVED
+
+    /**
+     * Where the solve ended, going back from the display at [shownSec]: just after the last two still pictures in a row. Null when there
+     * are none.
+     */
+    fun endBefore(shownSec: Double): Double? {
+        var i = times.indexOfLast { it < shownSec }
+        while (i >= 1) {
+            if (away[i] <= limit && away[i - 1] <= limit) return times.getOrNull(i + 1)
+            i--
+        }
+        return null
+    }
+
+    companion object {
+        /** From [small] (a small picture at a second, or null) over the end of a video of [durationSec] seconds; null if too few pictures. */
+        fun of(durationSec: Double, small: (Double) -> GrayPic?): StillScene? {
+            val times = ArrayList<Double>()
+            val pics = ArrayList<GrayPic>()
+            var t = max(0.0, durationSec - STILL_BACK)
+            while (t < durationSec - 1e-6) {
+                small(t)?.let { p -> if (pics.isEmpty() || (p.w == pics[0].w && p.h == pics[0].h)) { times.add(t); pics.add(p) } }
+                t += STILL_STEP
+            }
+            val calm = times.indices.filter { times[it] <= durationSec - STILL_UNTIL }
+            if (calm.size < 5 || pics.size < calm.size + MOVED_OF) return null
+            val n = pics[0].w * pics[0].h
+            val scene = IntArray(n)
+            val values = IntArray(calm.size)
+            for (k in 0 until n) {
+                for ((j, i) in calm.withIndex()) values[j] = pics[i].d[k].toInt() and 255
+                values.sort()
+                scene[k] = values[values.size / 2]
+            }
+            val diffs = IntArray(n)
+            val away = DoubleArray(pics.size) { i ->
+                val d = pics[i].d
+                for (k in 0 until n) diffs[k] = abs((d[k].toInt() and 255) - scene[k])
+                diffs.sort()
+                diffs[n / 2].toDouble()
+            }
+            val usual = calm.map { away[it] }.sorted().let { it[it.size / 4] }
+            return StillScene(times.toDoubleArray(), away, max(2 * usual, usual + STILL_MORE))
+        }
+    }
+}
