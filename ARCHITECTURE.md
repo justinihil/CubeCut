@@ -149,6 +149,7 @@ Clips are never stored. Editor, Gallery and export all call `computeClips` on th
 | Finding, following and scanning a seven-segment timer | `SegmentFinder.kt`, `SegmentTracker.kt`, `SegmentGrid.kt`, `SegmentRows.kt`; the scan itself is `FinderScan.kt` |
 | A timer that hides its running time or shows whole seconds | `HeldFinder.kt`, `HeldScan.kt`; `FoundTimer.readHeld` |
 | A timer held up to the camera at the end (competition videos) | `EndDisplay.kt` (`findEndDisplay`, `fitsOneSolve`), called first in `analyzeByItself` (`AutoScan.kt`); its line in *Copy report*: `ScanTiming.endSec` (`ScanProgress.kt`) |
+| When a search is worth going on: what each search saw at each place (debug builds) | `SearchLog.kt`, passed into `findTimer` / `findSegments` / `findSegmentsNear` from `analyzeByItself`; kept and saved by `SearchLogFile` (*Save log*, `ScanProgress.kt`); PC: `ReferenceVideoTest.logsTheSearchLikeTheApp`; read with `D:\CubeCutRef\tools\searchlog.py` |
 | Finding the timer; the question which one | `TimerFinder.kt`, `FinderScan.kt`; `AutoScan.kt` (glue and dialog); `SessionStore.saveFoundTimer` / `timerPlaceOf` |
 | Where frames come from, decoder speed | `FrameSource.kt` (`openFrameSource`, `calibrate`) |
 | Clip start/end, scramble, buffers | `computeClips` and `parseTimeSeconds` in `ClipExporter.kt`; one clip's own buffers: `PadEditor` (`ClipSettings.kt`; (4.0-M) past 8 s with `roomBefore`) in the Edit window and the viewer sheet

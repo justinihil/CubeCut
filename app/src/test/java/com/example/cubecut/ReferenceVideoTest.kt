@@ -501,6 +501,82 @@ class ReferenceVideoTest {
         }
     }
 
+    /**
+     * (4.0-N) The search log, as Find solves writes it on the phone (SearchLog.kt, SearchLogFile), for choosing when a search is no
+     * longer worth going on. Each video alone (no timer of a video before), in the app's order: the timer held up at the end, the solid
+     * search with the seven segments after its first places, the final times, the end as a last resort. Work leaves out getting the
+     * pictures (ffmpeg here, the decoder on the phone), so compare pictures and places, not seconds. CUBECUT_SEARCHLOG=1 for every video
+     * in CUBECUT_REF and its competition folder (a copy of one is left out), or a part of the names. Writes work/searchlog/pc-TIME.txt;
+     * measures only, checks nothing.
+     */
+    @Test
+    fun logsTheSearchLikeTheApp() {
+        val wanted = System.getenv("CUBECUT_SEARCHLOG").orEmpty()
+        assumeTrue("set CUBECUT_SEARCHLOG=1 to run", wanted.isNotEmpty())
+        val fonts = DigitShapes.from(DrawnTime.styles)
+        val all = (dir.listFiles().orEmpty().toList() + File(dir, "competition").listFiles().orEmpty())
+            .filter { it.name.endsWith(".mp4") && (wanted == "1" || wanted in it.name) }
+        // (a competition video and its copy have the same size: the competition one is kept)
+        val files = all.sortedBy { if (it.parentFile.name == "competition") 0 else 1 }.distinctBy { it.length() }.sortedBy { it.name }
+        val stamp = java.text.SimpleDateFormat("yyyyMMdd-HHmm", Locale.ROOT).format(java.util.Date())
+        val out = File(dir, "work/searchlog/pc-$stamp.txt")
+        out.parentFile.mkdirs()
+        for (f in files) {
+            val video = FfmpegVideo(f)
+            var pictures = 0
+            var size = ""
+            val pic = object : PicAt {
+                override fun at(t: Double): GrayPic? { pictures++; return video.at(t)?.also { if (size.isEmpty()) size = "${it.w} x ${it.h}" } }
+                override fun area(t: Double, area: Area): AreaPic? { pictures++; return video.at(t)?.let { AreaPic.of(it, area) } }
+            }
+            val log = SearchLog({ pictures }) { System.nanoTime() - video.nanos }
+            log.line("start", "hint" to "none", "near" to false, "ready" to 0.0)
+            val endNotes = ArrayList<String>()
+            val end = findEndDisplay(pic, video.duration, notes = endNotes)
+            val endFits = end != null && fitsOneSolve(end, video.duration)
+            log.line("end", "took" to log.work(), "result" to (end?.text ?: "none"), "taken" to endFits, "note" to endNotes.joinToString("; "))
+            val kind = if (endFits) {
+                log.line("found", "stage" to "end", "first" to true)
+                "shown at the end"
+            } else {
+                var segments: FoundSegments? = null
+                var segmentTimes: List<Pair<Sighting, SegmentGrid>> = emptyList()
+                val found = findTimer(pic, video.duration, fonts, null, otherKind = {
+                    val r = findSegments(pic, video.duration, log = log)
+                    segments = r.found
+                    segmentTimes = r.held
+                    segments != null
+                }, log = log)
+                val timer = found.timer
+                when {
+                    segments != null -> "seven segments"
+                    timer != null -> if (timer.held) "solid digits, by its final times" else "solid digits"
+                    found.choices.isNotEmpty() -> "two numbers ran: asks which one"
+                    else -> {
+                        val from = log.work()
+                        val grid = findHeldSegments(segmentTimes, pic)
+                        log.line("event", "stage" to "segheld", "took" to log.work() - from, "readings" to segmentTimes.size, "result" to if (grid == null) "none" else "timer")
+                        when {
+                            grid != null -> { log.line("found", "stage" to "segheld"); "seven segments, by its final times" }
+                            end != null -> { log.line("found", "stage" to "end", "first" to false); "shown at the end" }
+                            else -> "not found"
+                        }
+                    }
+                }
+            }
+            val work = log.work()
+            val state = when (kind) { "not found" -> "NO_TIMER"; "two numbers ran: asks which one" -> "ASKS"; else -> "DONE" }
+            val head = listOf(
+                "title" to f.name, "dur" to video.duration, "fps" to 1 / video.frameSec, "size" to size, "build" to "pc",
+                "when" to java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.ROOT).format(java.util.Date()), "run" to 0, "near" to false
+            )
+            out.appendText(logLine("video", head) + log.text + logLine("result", listOf("state" to state, "timer" to kind, "find" to work, "pictures" to pictures)))
+            println("SEARCHLOG ${f.name}: $kind, ${"%.1f".format(Locale.ROOT, work)} s without getting pictures, $pictures pictures")
+            video.close()
+        }
+        println("SEARCHLOG written to $out")
+    }
+
     /** The whole chain on the first video, with the picture moved after a third and again after two thirds of it. */
     @Test
     fun smallCameraMoves() {

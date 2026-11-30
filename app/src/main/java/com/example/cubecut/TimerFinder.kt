@@ -270,12 +270,12 @@ private fun rises(a: TimeRow, b: TimeRow, dt: Double): Boolean {
  * Looks for the timer of a video of [durationSec] seconds. [near]: the number the user chose, only numbers there count (null = any).
  * [otherKind] is asked once, early, when no number was seen running yet: it looks for another kind of timer, and true ends this search.
  * [onProgress] gets the places looked at so far, in all its searches (at most [solidPlaceBudget]). Throws [ScanCancelled] when
- * [isCancelled] says so.
+ * [isCancelled] says so. (4.0-N) [log] gets every place and what was seen there; it changes nothing.
  */
 fun findTimer(
     pic: PicAt, durationSec: Double, fonts: DigitShapes, near: Area? = null, onProgress: (Int) -> Unit = {}, isCancelled: () -> Boolean = { false },
-    otherKind: (() -> Boolean)? = null, hint: TimerHint.Solid? = null
-): FinderResult = TimerSearch(pic, durationSec, fonts, near, onProgress, isCancelled, otherKind, hint).run()
+    otherKind: (() -> Boolean)? = null, hint: TimerHint.Solid? = null, log: SearchLog? = null
+): FinderResult = TimerSearch(pic, durationSec, fonts, near, onProgress, isCancelled, otherKind, hint, log).run()
 
 /** The places of one search, in the order they are looked at: spread over the video, halving the gaps, on the half second. */
 private fun searchOrder(duration: Double, most: Int): List<Double> {
@@ -301,8 +301,14 @@ fun solidPlaceBudget(durationSec: Double, hinted: Boolean): Int {
 private class TimerSearch(
     private val pic: PicAt, private val duration: Double, private val fonts: DigitShapes, private val near: Area?,
     private val onProgress: (Int) -> Unit, private val isCancelled: () -> Boolean, private val otherKind: (() -> Boolean)?,
-    private val hint: TimerHint.Solid?
+    private val hint: TimerHint.Solid?, private val log: SearchLog?
 ) {
+    // (4.0-N) for the log, about the place looked at last: the numbers in its first picture, in how many of its pictures there were
+    // numbers, the longest chain of them rising with the clock, and which search it was
+    private var placeRows: List<TimeRow> = emptyList()
+    private var placeDepth = 0
+    private var placeChain = 0
+    private var stage = ""
     private var fromHint = false
     private var digits = ""
     private val notes = ArrayList<String>()
@@ -354,7 +360,7 @@ private class TimerSearch(
                 dark = mostCommon(rows.map { it.dark })!!
                 height = median(rows.map { it.height })
                 setArea(rows)
-                val timer = learn(hits)
+                val timer = learned(hits)
                 if (timer != null) return result(timer)
                 fromHint = false
                 notes.add("The usual search follows.")
@@ -378,11 +384,27 @@ private class TimerSearch(
         dark = mostCommon(rows.map { it.dark })!!
         height = median(rows.map { it.height })
         setArea(rows)
-        return result(learn(hits))
+        return result(learned(hits))
+    }
+
+    /** [learn], and (4.0-N) in the log: how long it took and whether the timer was found, by the search that saw the runs. */
+    private fun learned(hits: List<Run>): FoundTimer? {
+        val from = log?.work() ?: 0.0
+        return learn(hits).also { timer ->
+            log?.line("event", "stage" to "learn", "of" to stage, "took" to (log.work() - from), "result" to if (timer == null) "none" else "timer")
+            if (timer != null) log?.line("found", "stage" to stage, "n" to places, "digits" to digits)
+        }
     }
 
     /** A timer without running decimals, by its final times. Not when the user chose a number: that one was seen running. */
-    private fun heldTimer(): FoundTimer? = if (near != null) null else findHeldTimer(sightings, { frame(it) }, fonts, notes)
+    private fun heldTimer(): FoundTimer? {
+        if (near != null) return null
+        val from = log?.work() ?: 0.0
+        return findHeldTimer(sightings, { frame(it) }, fonts, notes).also { timer ->
+            log?.line("event", "stage" to "held", "took" to (log.work() - from), "sightings" to sightings.size, "result" to if (timer == null) "none" else "timer")
+            if (timer != null) log?.line("found", "stage" to "held", "n" to places)
+        }
+    }
 
     // ---- 1. search ----
 
@@ -390,6 +412,9 @@ private class TimerSearch(
     private fun runsAt(t: Double): List<Run> {
         val seen = ArrayList<List<TimeRow>>()
         var room: Area? = null
+        placeRows = emptyList()
+        placeDepth = 0
+        placeChain = 0
         for (k in 0 until RUN_PICTURES) {
             val at = t + k * RUN_STEP
             // (4.0-S2) the first picture whole; the others only around its numbers, since a run starts with one of them
@@ -404,6 +429,8 @@ private class TimerSearch(
                 findTimeRows(p.pic, fonts, listOf(false, true), shrink = searchShrink, offX = p.area.left, offY = p.area.top)
             }
             if (rows.isEmpty()) return emptyList()
+            if (k == 0) placeRows = rows
+            placeDepth = k + 1
             sightings.addAll(sightingsOf(at, rows))
             seen.add(rows)
         }
@@ -449,6 +476,7 @@ private class TimerSearch(
                     .maxByOrNull { it.likeness } ?: break
                 run.add(Seen(t + k * RUN_STEP, next))
             }
+            placeChain = max(placeChain, run.size)
             if (run.size == RUN_PICTURES) out.add(run)
         }
         return out
@@ -468,6 +496,7 @@ private class TimerSearch(
         )
         val s = Search(SEARCH_SHRINK, HINT_PLACES)
         searchShrink = s.shrink
+        stage = "hint"
         val hits = ArrayList<Run>()
         var looked = 0
         for (t in s.order) {
@@ -475,6 +504,8 @@ private class TimerSearch(
             looked++
             places++
             onProgress(++looked)
+            placeRows = emptyList()
+            placeChain = 0
             val seen = ArrayList<List<TimeRow>>()
             for (k in 0 until RUN_PICTURES) {
                 if (isCancelled()) throw ScanCancelled()
@@ -488,9 +519,12 @@ private class TimerSearch(
                 areaReads++
                 val rows = findTimeRows(p.pic, fonts, listOf(false, true), shrink = searchShrink, offX = p.area.left, offY = p.area.top)
                 if (rows.isEmpty()) break
+                if (seen.isEmpty()) placeRows = rows
                 seen.add(rows)
             }
-            if (seen.size == RUN_PICTURES) hits.addAll(runsOf(t, seen))
+            val here = if (seen.size == RUN_PICTURES) runsOf(t, seen) else emptyList()
+            hits.addAll(here)
+            logPlace(places, t, seen.size, here.size, hits.size)
             if (hits.size < RUNS_WANTED) continue
             val biggest = hits.maxOf { it[0].row.height }
             val best = LinkedHashMap<Double, Run>()
@@ -505,6 +539,18 @@ private class TimerSearch(
         }
         notes.add("Where the timer of the video before was: $looked places, not there")
         return emptyList()
+    }
+
+    /**
+     * (4.0-N) One place in the log: its number [n] in this search and second [t], the numbers in its first picture, in how many of
+     * its pictures there were numbers ([depth] of RUN_PICTURES), the longest chain rising with the clock, the runs found here and in
+     * all ([hits]).
+     */
+    private fun logPlace(n: Int, t: Double, depth: Int, runs: Int, hits: Int) {
+        log?.line(
+            "place", "stage" to stage, "n" to n, "t" to t, "rows" to placeRows.size, "depth" to depth, "chain" to placeChain,
+            "runs" to runs, "hits" to hits, "top" to logRows(placeRows)
+        )
     }
 
     /** A search through the video that can stop and go on: the pictures' size, the places (spread over the video, halving the gaps), and what it saw. */
@@ -525,6 +571,7 @@ private class TimerSearch(
      */
     private fun search(s: Search, upTo: Int = Int.MAX_VALUE): List<Run> {
         searchShrink = s.shrink
+        stage = if (s.shrink == 1) "full" else "half"
         val hits = s.runs
         if (s.shrink == 1) notes.add("At full size:")
         while (s.next < min(upTo, s.order.size)) {
@@ -532,7 +579,9 @@ private class TimerSearch(
             if (t + (RUN_PICTURES - 1) * RUN_STEP + 0.5 > duration) continue
             places = ++s.places
             onProgress(++looked)
-            hits.addAll(runsAt(t).filter { isNear(it) })
+            val here = runsAt(t).filter { isNear(it) }
+            hits.addAll(here)
+            logPlace(s.places, t, placeDepth, here.size, hits.size)
             if (hits.size < RUNS_WANTED) continue
             val biggest = hits.maxOf { it[0].row.height }
             val best = LinkedHashMap<Double, Run>()             // one per place
@@ -543,6 +592,7 @@ private class TimerSearch(
             if (best.size >= RUNS_WANTED) {
                 choices = rivals(hits)
                 if (choices.isNotEmpty()) {
+                    log?.line("found", "stage" to stage, "n" to places, "asks" to "two numbers ran")
                     notes.add("Search: $places places, two numbers run at the same time: which one is the timer?")
                     return emptyList()
                 }

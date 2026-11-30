@@ -19,10 +19,20 @@ package com.example.cubecut
 import kotlin.math.roundToInt
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.Context
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import java.io.File
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -43,6 +53,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -117,6 +128,54 @@ fun batchReportText(jobs: List<ScanJob>, installedMs: Long = 0L): String {
     return out.joinToString("\n")
 }
 
+/**
+ * (4.0-N) Debug builds: the search log of every video scanned (SearchLog.kt), kept in the app's own files as each video ends, so closing
+ * the app or *Clear finished* doesn't lose it. *Save log* copies it to a file the user chooses. Each video is a "video" line, its log,
+ * and a "result" line.
+ */
+object SearchLogFile {
+    private const val NAME = "search-log.txt"
+
+    /** Bigger than this, it starts again (the one before is kept as search-log-old.txt): a few hundred videos. */
+    private const val MOST_BYTES = 40L * 1024 * 1024
+
+    private fun file(context: Context) = File(context.filesDir, NAME)
+
+    /** Adds [job]'s log. Does nothing without one (a release build) and never throws: the log mustn't stop a scan. */
+    fun append(context: Context, job: ScanJob) {
+        val tm = job.timing ?: return
+        val log = tm.log ?: return
+        try {
+            val f = file(context)
+            if (f.length() > MOST_BYTES) f.renameTo(File(context.filesDir, "search-log-old.txt"))
+            val took = if (job.startedMs > 0 && job.endedMs > 0) (job.endedMs - job.startedMs) / 1000.0 else 0.0
+            val head = listOf(
+                "title" to job.title, "dur" to job.durationMs / 1000.0, "fps" to (if (tm.frameSec > 0) 1 / tm.frameSec else 0.0), "size" to tm.size,
+                "build" to BuildConfig.COMMIT, "when" to java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.ROOT).format(java.util.Date(job.startedMs)),
+                "run" to job.run, "near" to (job.near != null)
+            )
+            val end = listOf(
+                "state" to job.state.name, "outcome" to (job.outcome?.text ?: ""), "solves" to (job.outcome?.solves ?: 0), "timer" to tm.timer,
+                "took" to took, "ready" to tm.readySec, "find" to tm.findSec, "seg" to tm.segmentsSec, "endcheck" to tm.endSec, "last" to tm.lastCheckSec,
+                "follow" to tm.followSec, "scan" to tm.scanSec, "pictures" to tm.pictures, "asleep" to tm.asleepSec,
+                "battery" to "${logValue(tm.batteryStartC)}-${logValue(tm.batteryEndC)}", "heat" to "${tm.heatStart}-${tm.heatWorst}",
+                "screenoff" to tm.screenOffShare
+            )
+            f.appendText(logLine("video", head) + log.text + logLine("result", end))
+        } catch (e: Exception) {
+        }
+    }
+
+    /** Copies the log to [uri]. False when there is none or it couldn't be written. */
+    fun copyTo(context: Context, uri: Uri): Boolean = try {
+        val f = file(context)
+        if (!f.exists()) false
+        else context.contentResolver.openOutputStream(uri)?.use { out -> f.inputStream().use { it.copyTo(out) }; true } ?: false
+    } catch (e: Exception) {
+        false
+    }
+}
+
 /** (4.0) "Phone: battery 31.5 → 38.2 °C; heat none, at worst moderate (slowing down)", or null when nothing is known. */
 private fun heatText(tm: ScanTiming): String? {
     val parts = ArrayList<String>()
@@ -172,6 +231,7 @@ fun MissedHintsDialog(title: String, hints: List<MissedHint>, onGoThere: (Missed
  * The panel. Shows nothing when no video was asked for. [onOpen] opens a video in the editor (to add its solves by hand, or to look
  * at what was found); [onChoose] asks which number is the timer.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ScanProgressPanel(
     onOpen: (ScanJob) -> Unit, onChoose: (ScanJob) -> Unit, onHints: (ScanJob) -> Unit = { }, onAgain: (ScanJob) -> Unit = { },
@@ -183,6 +243,15 @@ fun ScanProgressPanel(
     var askCancelAll by remember { mutableStateOf(false) }
     var copied by remember(jobs.size, AnalysisQueue.finished) { mutableStateOf(false) }
     val context = androidx.compose.ui.platform.LocalContext.current
+    // (4.0-N) debug builds: Save log (SearchLogFile)
+    val scope = rememberCoroutineScope()
+    var logSaved by remember(AnalysisQueue.finished) { mutableStateOf<String?>(null) }
+    val saveLog = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
+        if (uri != null) scope.launch {
+            val ok = withContext(Dispatchers.IO) { SearchLogFile.copyTo(context, uri) }
+            logSaved = if (ok) "Log saved" else "Not saved"
+        }
+    }
     val active = jobs.count { it.state.isActive }
     val done = jobs.filter { !it.state.isActive }
     val toLook = done.count { needsLook(it) }
@@ -219,7 +288,8 @@ fun ScanProgressPanel(
                 verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
                 for (job in jobs.asReversed()) ScanJobRow(job, onOpen, onChoose, onHints, onAgain)
-                Row(Modifier.align(Alignment.End)) {
+                // (4.0-N: a wrapping row, so four buttons fit on a narrow phone)
+                FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                     // (4.0) stop the whole batch; the videos stay, each can be scanned again
                     if (active > 1) TextButton(onClick = { askCancelAll = true }) { Text("Cancel all") }
                     // (4.0) for the owner's test rounds: why some videos took longer (owner, 2026-11-27)
@@ -229,6 +299,10 @@ fun ScanProgressPanel(
                         context.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText("CubeCut Find solves report", text))
                         copied = true
                     }) { Text(if (copied) "Copied" else "Copy report") }
+                    if (BuildConfig.DEBUG && done.isNotEmpty()) TextButton(onClick = {
+                        val stamp = java.text.SimpleDateFormat("yyyy-MM-dd-HHmm", java.util.Locale.ROOT).format(java.util.Date())
+                        saveLog.launch("CubeCut-search-log-${BuildConfig.COMMIT.trimEnd('+')}-$stamp.txt")
+                    }) { Text(logSaved ?: "Save log") }
                     if (done.isNotEmpty()) TextButton(onClick = { AnalysisQueue.clearFinished() }) { Text("Clear finished") }
                 }
             }

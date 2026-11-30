@@ -202,6 +202,12 @@ To be shown in the app later, together; not written yet.
 - **Select all per group:** while ticking, each group heading has *Select all* / *Unselect*, on both tabs; it also ticks the clips of a folded group (its heading says how many).
 - **Built 2026-11-30**; phone test steps 105 to 118.
 
+### 4.0-N When a search is no longer worth going on (owner, 2026-11-30) 🔶
+The owner's big batch: about a third *Timer not found*, and those took most of its time; about 90 % of them showed a timer the owner found clear (reading those better is parked until the owner can share such videos). Owner: a smart way to stop a search once going on isn't worth it; measure first.
+- **Built (2026-11-30): the search log** (`SearchLog.kt`), debug builds only; it changes nothing in the search. For every place each search looks at: the work so far (seconds, pictures) and what it saw there (normal digits: the numbers in the first picture, in how many of the 4 pictures, the longest chain rising with the clock, runs; seven segments: rows, rows worth checking, the best likeness, grids checked, how many pictures one rose, final-time readings, the rows' time), the end check, the final-times checks and learning, and which stage and place found the timer. The phone keeps it for every video (`SearchLogFile`) and *Save log* in the progress panel saves it; the PC writes the same for the reference videos (`ReferenceVideoTest.logsTheSearchLikeTheApp`). `D:\CubeCutRef\tools\searchlog.py` reads both: how many long searches end with a timer, where timers are found, what a stop rule would have saved and lost.
+- Work is counted in places and pictures as well as seconds: the same video took 2 to 3 times as long on a warm phone.
+- Next: the owner's batch again with the log, and one line per *Timer not found* video (its timer, readable by eye?) (phone steps 119 to 124); then stop rules to choose from; the chosen one is checked on every reference video before it is built.
+
 ### 4.0-T Phone test and test rounds ⬜
 - First, one numbered phone test list for 4.0-0 to 4.0-H, grouped by phase: given to the owner on 2026-11-26 and kept in `D:\CubeCutRef\v4.0-phone-test.md` (54 steps).
 - Then the owner imports batches of videos and puts the ones that didn't work in `D:\CubeCutRef`. Claude finds out why (answer first), and the fixes follow as separate commits. Each round starts a new thread: `Test round: <files and what happened>`.

@@ -92,6 +92,7 @@ class ScanTiming {
     var followPictures = ""
     var scanPictures = ""
     var pictures = 0                    // pictures asked for in all
+    var log: SearchLog? = null          // (4.0-N) debug builds: every place the searches looked at (SearchLog.kt)
 }
 
 /** Find solves can't go on by itself: the timer wasn't found, or the user has to choose. [message] is the status line. */
@@ -125,6 +126,9 @@ fun analyzeByItself(
     var partStart = System.nanoTime()
     timing.readySec = (partStart - entered) / 1e9
     var partStats = source.stats()?.copy()
+    // (4.0-N) debug builds: the search log, for choosing when a search is no longer worth going on
+    val log = if (BuildConfig.DEBUG) SearchLog(pictures = { timing.pictures }).also { timing.log = it } else null
+    log?.line("start", "hint" to (hint?.javaClass?.simpleName ?: "none"), "near" to (near != null), "ready" to timing.readySec)
     /** The seconds since the last part began, and what the pictures took in it; the next part begins now. */
     fun part(): Pair<Double, String> {
         val now = System.nanoTime()
@@ -152,7 +156,14 @@ fun analyzeByItself(
         // competition video): the usual search took 1 to 5 minutes on a phone on a patterned mat, and found nothing
         val endFirst = if (near == null) {
             val endStart = System.nanoTime()
-            findEndDisplay(pic, durationSec, isCancelled).also { timing.endSec = (System.nanoTime() - endStart) / 1e9 }
+            val endNotes = ArrayList<String>()
+            findEndDisplay(pic, durationSec, isCancelled, endNotes).also { end ->
+                timing.endSec = (System.nanoTime() - endStart) / 1e9
+                log?.line(
+                    "end", "took" to timing.endSec, "result" to (end?.text ?: "none"), "taken" to (end != null && fitsOneSolve(end, durationSec)),
+                    "note" to endNotes.joinToString("; ")
+                )
+            }
         } else null
         fun endResult(end: EndDisplay): AutoScanResult {
             timing.timer = "shown at the end, after the solve: ${end.text}, read in ${end.agreeing} of ${end.pictures} pictures" +
@@ -161,7 +172,10 @@ fun analyzeByItself(
             // view" would be wrong advice)
             return AutoScanResult(ScanResult(listOf(FoundSolve(end.shownSec, end.text, END_NOTE, true)), 1.0), null, emptyList(), atTheEnd = true)
         }
-        if (endFirst != null && fitsOneSolve(endFirst, durationSec)) return endResult(endFirst)
+        if (endFirst != null && fitsOneSolve(endFirst, durationSec)) {
+            log?.line("found", "stage" to "end", "first" to true)
+            return endResult(endFirst)
+        }
         part()
         // (4.0) a timer chosen by the user is looked for where it was chosen, not where the one of the video before was
         val hinted = if (near == null) hint else null
@@ -177,7 +191,7 @@ fun analyzeByItself(
         var segmentTimes: List<Pair<Sighting, SegmentGrid>> = emptyList()
         val otherKind = {
             val from = System.nanoTime()
-            val r = findSegments(pic, durationSec, { segLooked = segHintPlaces + segPlaces * it / 100; looking() }, isCancelled)
+            val r = findSegments(pic, durationSec, { segLooked = segHintPlaces + segPlaces * it / 100; looking() }, isCancelled, log)
             timing.segmentsSec = (System.nanoTime() - from) / 1e9
             segments = r.found
             segmentTimes = r.held
@@ -185,13 +199,13 @@ fun analyzeByItself(
         }
         // (4.0) a seven-segment timer where the one of the video before was: then the usual search isn't needed
         var fromHint = false
-        if (hinted is TimerHint.Segments) findSegmentsNear(pic, durationSec, hinted, { segLooked = segHintPlaces * it / 100; looking() }, isCancelled)?.let {
+        if (hinted is TimerHint.Segments) findSegmentsNear(pic, durationSec, hinted, { segLooked = segHintPlaces * it / 100; looking() }, isCancelled, log)?.let {
             segments = it
             fromHint = true
         }
         // (a number the user chose is a solid one)
         val found = if (segments != null) null
-        else findTimer(pic, durationSec, fonts, near, { solidLooked = it; looking() }, isCancelled, if (near == null) otherKind else null, hinted as? TimerHint.Solid)
+        else findTimer(pic, durationSec, fonts, near, { solidLooked = it; looking() }, isCancelled, if (near == null) otherKind else null, hinted as? TimerHint.Solid, log)
         if (found?.fromHint == true) fromHint = true
         part().let { (sec, pics) -> timing.findSec = sec; timing.findPictures = pics }
         segments?.let { s ->
@@ -216,6 +230,10 @@ fun analyzeByItself(
         val lastCheck = System.nanoTime()
         val heldGrid = if (found.timer == null && found.choices.isEmpty()) findHeldSegments(segmentTimes, pic) else null
         timing.lastCheckSec = (System.nanoTime() - lastCheck) / 1e9
+        if (found.timer == null && found.choices.isEmpty()) {
+            log?.line("event", "stage" to "segheld", "took" to timing.lastCheckSec, "readings" to segmentTimes.size, "result" to if (heldGrid == null) "none" else "timer")
+            if (heldGrid != null) log?.line("found", "stage" to "segheld")
+        }
         heldGrid?.let { grid ->
             timing.timer = "seven segments, by its final times"
             part()
@@ -227,7 +245,10 @@ fun analyzeByItself(
             return AutoScanResult(scan, grid.box(grid.decimals + 2), emptyList())
         }
         // (4.0-L) a timer held up at the end of a video longer than one solve: only when nothing else was found
-        if (found.timer == null && found.choices.isEmpty() && endFirst != null) return endResult(endFirst)
+        if (found.timer == null && found.choices.isEmpty() && endFirst != null) {
+            log?.line("found", "stage" to "end", "first" to false)
+            return endResult(endFirst)
+        }
         if (found.timer == null && found.choices.isNotEmpty()) timing.timer = "two numbers ran: asks which one"
         val timer = found.timer ?: return AutoScanResult(null, null, found.choices)
         timing.timer = if (timer.held) "solid digits, by its final times" else "solid digits, running time with ${timer.runningDecimals} decimal" +

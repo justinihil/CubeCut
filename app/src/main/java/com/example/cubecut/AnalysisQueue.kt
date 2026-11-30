@@ -351,6 +351,8 @@ object AnalysisQueue {
                     scanOne(app, job)
                     heat.stop(job.timing)
                     job.endedMs = System.currentTimeMillis()
+                    // (4.0-N) debug builds: the search log, kept for Save log
+                    withContext(Dispatchers.IO) { SearchLogFile.append(app, job) }
                     // written before `finished` changes, so a screen that reloads then sees the new mark
                     val state = markOf(job.state)
                     withContext(Dispatchers.IO) { try { SessionStore.setScanState(app, job.footageId, state) } catch (e: Exception) { } }
