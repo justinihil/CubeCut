@@ -29,6 +29,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.height
@@ -42,22 +43,28 @@ import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.math.floor
 
 // ---------------------------------------------------------------------------------------
 // Controls for one clip that both the editor's Edit window and the Gallery viewer's sheet show (3.2-C on):
@@ -113,22 +120,56 @@ fun PenaltyPicker(plus2Count: Int, dnf: Boolean, enabled: Boolean = true, onChan
 private const val PAD_MAX = 8f
 private const val PAD_STEPS = 15
 
+/** (4.0) The step of the long *Before* slider and of its − / + buttons, in seconds (a long slider moves freely, then snaps to it). */
+private const val LONG_PAD_STEP = 0.5
+
+/** (4.0) How long after the last − / + tap the padding is saved: long enough for a few taps in a row, short enough to feel done. */
+private const val STEP_SETTLE_MS = 700L
+
+/**
+ * (4.0, owner 2026-11-30) The room before a solve, for the *Up to the start of the video* switch: seconds from where the solve starts
+ * ([stopSec] minus the time [timeText]) back to 0:00, less the [extraBefore] the clip already gets, rounded down to LONG_PAD_STEP.
+ * Null when it is no more than the usual 8 s (the switch would add nothing) or the time is unknown (Before doesn't count then).
+ */
+fun roomBefore(stopSec: Double, timeText: String, extraBefore: Double): Double? {
+    val solve = parseTimeSeconds(timeText) ?: return null
+    val room = floor((stopSec - solve - extraBefore) / LONG_PAD_STEP) * LONG_PAD_STEP
+    return room.takeIf { it > PAD_MAX }
+}
+
 /**
  * (3.2-D) One clip's own padding ("buffers" in the code). *Same as video* = null (the clip uses the video's sliders, [videoBefore] / [videoAfter]); *Custom*
  * starts from the video's values. (owner, 2026-11-29) The sliders always show: while the clip follows its video they are grey and say
  * "same as the video", and moving one makes the padding the clip's own. [extraBefore]: seconds the clip starts earlier still (a time read
  * at the end, END_EXTRA_BEFORE), told next to *Before*. [onChange] gets (before, after) when a choice is made or a slider is let go, not
  * while it moves.
+ * (4.0, owner 2026-11-30) [roomBefore] (see roomBefore): the switch *Up to the start of the video* under *Before*. On, the slider goes
+ * from 0 to that room, with − / + buttons for fine steps: a timer shown late after the solve (a score sheet signed first) needs more than
+ * 8 s. Off again, more than 8 s goes back to 8. It is on while the clip's own Before is over 8 s, so it needs nothing stored. Only one
+ * clip's padding has it (the viewer and the editor's Edit window): each clip has its own room.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun PadEditor(
     videoBefore: Double, videoAfter: Double, before: Double?, after: Double?, enabled: Boolean = true, extraBefore: Double = 0.0,
+    roomBefore: Double? = null,
     onChange: (Double?, Double?) -> Unit
 ) {
     val custom = before != null || after != null
     var b by remember(before, videoBefore) { mutableStateOf((before ?: videoBefore).toFloat()) }
     var a by remember(after, videoAfter) { mutableStateOf((after ?: videoAfter).toFloat()) }
+    // on while Before is over 8 s, or once switched on here (it stays on below 8 s until switched off)
+    var longChosen by remember(roomBefore) { mutableStateOf(false) }
+    val long = roomBefore != null && (longChosen || (before ?: videoBefore) > PAD_MAX)
+    val room = if (long && roomBefore != null) roomBefore.toFloat() else PAD_MAX
+    // (4.0) the − / + taps are given on together, a moment after the last one: an exported clip asks "Re-export?" at each change
+    var taps by remember { mutableStateOf(0) }
+    val latestChange by rememberUpdatedState(onChange)
+    LaunchedEffect(taps) {
+        if (taps == 0) return@LaunchedEffect
+        delay(STEP_SETTLE_MS)
+        latestChange(b.toDouble(), a.toDouble())
+    }
     val same = if (custom) "" else " · same as the video"
     val labelColor = if (custom) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
     // (grey while the clip follows its video; it still moves, and then the padding is the clip's own)
@@ -144,11 +185,50 @@ fun PadEditor(
             ChoiceChip("Custom", custom, enabled) { if (!custom) onChange(videoBefore, videoAfter) }
         }
         val extra = if (extraBefore > 0) " + ${"%.0f".format(extraBefore)} s (time read at the end)" else ""
-        Text("Before the solve: ${"%.1f".format(b)} s$extra$same", style = MaterialTheme.typography.bodyMedium, color = labelColor)
-        Slider(
-            value = b, onValueChange = { b = it }, onValueChangeFinished = { onChange(b.toDouble(), a.toDouble()) },
-            valueRange = 0f..PAD_MAX, steps = PAD_STEPS, enabled = enabled, colors = colors
+        val fromStart = long && b >= room
+        Text(
+            "Before the solve: ${"%.1f".format(b)} s" + (if (fromStart) " (from the start of the video)" else extra) + same,
+            style = MaterialTheme.typography.bodyMedium, color = labelColor
         )
+        if (long) {
+            // a long slider moves freely and snaps to 0.5 s; − / + for one step (0.5 s steps as ticks would be hundreds of marks)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                fun step(by: Double) {
+                    b = (b + by.toFloat()).coerceIn(0f, room)
+                    taps++
+                }
+                TextButton(onClick = { step(-LONG_PAD_STEP) }, enabled = enabled && b > 0f) { Text("−", style = MaterialTheme.typography.titleMedium) }
+                Slider(
+                    value = b.coerceIn(0f, room),
+                    onValueChange = { b = (Math.round(it / LONG_PAD_STEP) * LONG_PAD_STEP).toFloat().coerceIn(0f, room) },
+                    onValueChangeFinished = { onChange(b.toDouble(), a.toDouble()) },
+                    valueRange = 0f..room, enabled = enabled, colors = colors, modifier = Modifier.weight(1f)
+                )
+                TextButton(onClick = { step(LONG_PAD_STEP) }, enabled = enabled && b < room) { Text("+", style = MaterialTheme.typography.titleMedium) }
+            }
+        } else {
+            Slider(
+                value = b.coerceIn(0f, PAD_MAX), onValueChange = { b = it }, onValueChangeFinished = { onChange(b.toDouble(), a.toDouble()) },
+                valueRange = 0f..PAD_MAX, steps = PAD_STEPS, enabled = enabled, colors = colors
+            )
+        }
+        if (roomBefore != null) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "Up to the start of the video", style = MaterialTheme.typography.bodyMedium, color = labelColor,
+                    modifier = Modifier.weight(1f)
+                )
+                Switch(checked = long, enabled = enabled, onCheckedChange = { on ->
+                    longChosen = on
+                    // off: more than the usual 8 s goes back to 8
+                    if (!on && b > PAD_MAX) {
+                        b = PAD_MAX
+                        onChange(b.toDouble(), a.toDouble())
+                    }
+                })
+            }
+        }
+
         Text("After the solve: ${"%.1f".format(a)} s$same", style = MaterialTheme.typography.bodyMedium, color = labelColor)
         Slider(
             value = a, onValueChange = { a = it }, onValueChangeFinished = { onChange(b.toDouble(), a.toDouble()) },

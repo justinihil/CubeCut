@@ -41,7 +41,7 @@ import kotlin.math.sin
 
 // ---------------------------------------------------------------------------------------
 // Small flat puzzle logos, drawn by CubeCut (no image files): one face of each puzzle as separate "stickers" with gaps between
-// them, in one colour. Used next to a puzzle tag in the viewer, on the tag window's puzzle buttons, and on Gallery cards.
+// them, in one colour. Used next to an event tag in the viewer, on the tag window's event buttons, and on Gallery cards.
 // The shapes are plain geometry in a 0..1 box (puzzleShapes, no Android needed), so a unit test can draw them to a picture.
 // ---------------------------------------------------------------------------------------
 
@@ -122,8 +122,12 @@ private fun splitTriangle(a: Pair<Float, Float>, b: Pair<Float, Float>, c: Pair<
     return out
 }
 
-/** The logo of [puzzle] (a name from PUZZLES); anything else, including a typed "Other" name, gets a plain cube. */
-fun puzzleShapes(puzzle: String): List<LogoShape> {
+/**
+ * The logo of [event]: of the puzzle it is on (logoPuzzle: "3x3 OH" gives the 3x3's). Relay and a typed name on no known puzzle get a
+ * plain cube.
+ */
+fun puzzleShapes(event: String): List<LogoShape> {
+    val puzzle = logoPuzzle(event)
     val m = 0.06f                              // margin inside the box
     val nxn = Regex("^([2-7])x\\1$").find(puzzle)?.groupValues?.get(1)?.toInt()
     if (nxn != null) {
@@ -229,7 +233,7 @@ fun puzzleShapes(puzzle: String): List<LogoShape> {
     }
 }
 
-/** The logo of [puzzle] in [color], [size] square. Nothing is drawn for "" (not tagged). */
+/** The logo of the event [puzzle] in [color], [size] square. Nothing is drawn for "" (not tagged). */
 @Composable
 fun PuzzleIcon(puzzle: String, color: Color, size: Dp, modifier: Modifier = Modifier) {
     if (puzzle.isEmpty()) return

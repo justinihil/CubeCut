@@ -382,13 +382,12 @@ fun EditorScreen(request: EditorRequest, onClose: (Long?, Double?) -> Unit) {
     var beforePad by remember { mutableStateOf(2.5f) }           // seconds kept BEFORE the solve starts (used when the scramble is left out)
     var afterPad by remember { mutableStateOf(2.5f) }            // seconds kept AFTER the first frame that shows the final time
     var scrambleAll by remember { mutableStateOf(DEFAULT_INCLUDE_SCRAMBLE) }   // the "all clips" scramble switch (new cuts follow it)
-    // (3.2-B) the video's puzzle and type tags ("" = not tagged); every clip follows them unless it has its own (see Tags.kt)
+    // (3.2-B) the video's event tag ("" = not tagged); every clip follows it unless it has its own (see Tags.kt)
     var videoPuzzle by remember { mutableStateOf("") }
-    var videoCategory by remember { mutableStateOf("") }
     var videoCube by remember { mutableStateOf("") }             // (4.0-F) the video's cube model and place
     var videoPlace by remember { mutableStateOf("") }
     var knownCubes by remember { mutableStateOf(emptyList<String>()) }   // (4.0-F) the cube models used in any video (your own list)
-    var askPuzzleNew by remember { mutableStateOf(false) }       // a video imported for the first time: ask its puzzle once
+    var askPuzzleNew by remember { mutableStateOf(false) }       // a video imported for the first time: ask its event once
     var zoom by remember { mutableStateOf(1f) }
     val timelineScroll = rememberScrollState()
     val listScroll = rememberScrollState()                       // the scrolling area under the buttons (setup box + list)
@@ -519,7 +518,6 @@ fun EditorScreen(request: EditorRequest, onClose: (Long?, Double?) -> Unit) {
         scanReport = null
         scanned = false
         videoPuzzle = ""
-        videoCategory = ""
         videoCube = ""
         videoPlace = ""
         askPuzzleNew = false
@@ -566,7 +564,6 @@ fun EditorScreen(request: EditorRequest, onClose: (Long?, Double?) -> Unit) {
                     }
                 }
                 videoPuzzle = opened.footage.puzzle
-                videoCategory = opened.footage.category
                 videoCube = opened.footage.cube
                 videoPlace = opened.footage.place
                 // (4.0-H) its last scan in the background found no timer: say so at once (the solves are added by hand here)
@@ -585,7 +582,7 @@ fun EditorScreen(request: EditorRequest, onClose: (Long?, Double?) -> Unit) {
                 buildThumbnails(context, uri, dur, THUMB_COUNT) { p -> importProgress = 0.05f + 0.95f * p }
             }
             importProgress = 1f
-            // (3.2-B) a new video: ask which puzzle it is (once the progress window has gone)
+            // (3.2-B) a new video: ask which event it is (once the progress window has gone)
             if (opened?.isNew == true) askPuzzleNew = true
 
             status = openedNote ?: "Ready"
@@ -618,13 +615,12 @@ fun EditorScreen(request: EditorRequest, onClose: (Long?, Double?) -> Unit) {
     }
 
     /** (3.2-B) Tags the whole video. A video setting (like the scramble switch), so no clip is marked `edited`. */
-    fun saveVideoTags(puzzle: String, category: String) {
+    fun saveVideoTags(puzzle: String) {
         videoPuzzle = puzzle
-        videoCategory = category
         val id = footageId ?: return
         scope.launch {
             withContext(Dispatchers.IO) {
-                try { SessionStore.updateFootageTags(context, id, puzzle, category) } catch (e: Exception) { }
+                try { SessionStore.updateFootageTags(context, id, puzzle) } catch (e: Exception) { }
             }
         }
     }
@@ -1784,18 +1780,18 @@ fun EditorScreen(request: EditorRequest, onClose: (Long?, Double?) -> Unit) {
                                             DeleteButton(enabled = !analyzing) { requestDelete(index) }
                                         }
                                     }
-                                    // (3.2-B) "not this puzzle": ticked = the solve follows the video's tag. Unticking it leaves it not
+                                    // (3.2-B) "not this event": ticked = the solve follows the video's tag. Unticking it leaves it not
                                     // tagged (tag it in the Gallery). Both count as an edit, so a re-scan keeps them.
-                                    val videoTag = tagLabel(videoPuzzle, videoCategory)
+                                    val videoTag = videoPuzzle
                                     // a solve tagged the same as the video counts as following it (normalizeClipTag)
-                                    val ownTag = !followsVideoTags(item.puzzle, item.category, videoPuzzle, videoCategory)
+                                    val ownTag = !followsVideoTag(item.puzzle, videoPuzzle)
                                     if (videoTag.isNotEmpty() || ownTag) {
                                         fun toggleTag() {
                                             if (analyzing || index !in cuts.indices) return
                                             val c = cuts[index]
-                                            val follows = followsVideoTags(c.puzzle, c.category, videoPuzzle, videoCategory)
-                                            cuts[index] = if (follows) c.copy(puzzle = NO_TAG, category = NO_TAG, edited = true)
-                                            else c.copy(puzzle = "", category = "", edited = true)
+                                            val follows = followsVideoTag(c.puzzle, videoPuzzle)
+                                            cuts[index] = if (follows) c.copy(puzzle = NO_TAG, edited = true)
+                                            else c.copy(puzzle = "", edited = true)
                                         }
                                         Row(
                                             Modifier.clickable(enabled = !analyzing) { toggleTag() }.padding(top = 2.dp),
@@ -1808,10 +1804,9 @@ fun EditorScreen(request: EditorRequest, onClose: (Long?, Double?) -> Unit) {
                                             Text(
                                                 when {
                                                     !ownTag -> videoTag
-                                                    item.puzzle == NO_TAG && item.category == NO_TAG ->
+                                                    item.puzzle == NO_TAG ->
                                                         if (videoTag.isEmpty()) "Not tagged" else "Not $videoTag. Tag it in the Gallery."
-                                                    else -> tagLabel(resolveTag(item.puzzle, videoPuzzle), resolveTag(item.category, videoCategory))
-                                                        .ifEmpty { "not tagged" } + " (own tag)"
+                                                    else -> resolveTag(item.puzzle, videoPuzzle).ifEmpty { "not tagged" } + " (own tag)"
                                                 },
                                                 style = MaterialTheme.typography.bodySmall,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -2152,15 +2147,13 @@ fun EditorScreen(request: EditorRequest, onClose: (Long?, Double?) -> Unit) {
             )
         }
 
-        // ===== (3.2-B) the video's puzzle, asked once when a video is imported for the first time (4.0: changed later in the Gallery) =====
+        // ===== (3.2-B) the video's event, asked once when a video is imported for the first time (4.0: changed later in the Gallery) =====
         if (askPuzzleNew && footageId != null && !importing) {
             TagDialog(
-                title = "Which puzzle is this?",
+                title = "Which event is this?",
                 puzzle = videoPuzzle,
-                // a new video starts on Normal, so picking only the puzzle is enough
-                category = if (videoCategory.isEmpty()) NORMAL_CATEGORY else videoCategory,
                 forClip = false,
-                intro = "One puzzle per video works best. Mixed? Untick the odd solves later.",
+                intro = "One event per video works best. Mixed? Untick the odd solves later.",
                 dismissLabel = "Decide later",
                 // (4.0-F) also the cube model and where it was filmed
                 cube = videoCube,
@@ -2170,7 +2163,8 @@ fun EditorScreen(request: EditorRequest, onClose: (Long?, Double?) -> Unit) {
                 onDismiss = { askPuzzleNew = false },
                 onDone = { choice ->
                     askPuzzleNew = false
-                    saveVideoTags(choice.puzzle ?: videoPuzzle, choice.category ?: videoCategory)
+                    saveVideoTags(choice.puzzle ?: videoPuzzle)
+
                     if (choice.cube != null) videoCube = choice.cube
                     if (choice.place != null) videoPlace = choice.place
                     val id = footageId
@@ -2331,9 +2325,12 @@ fun EditorScreen(request: EditorRequest, onClose: (Long?, Double?) -> Unit) {
                         HorizontalDivider()
                         Spacer(Modifier.height(10.dp))
                         PaddingHeading("Padding for this clip", MaterialTheme.typography.titleSmall, bold = true)
+                        val extra = if (item.note == END_NOTE) END_EXTRA_BEFORE else 0.0
                         PadEditor(
                             beforePad.toDouble(), afterPad.toDouble(), pads.first, pads.second,
-                            extraBefore = if (item.note == END_NOTE) END_EXTRA_BEFORE else 0.0
+                            extraBefore = extra,
+                            // (4.0) "Up to the start of the video", with the time as typed here
+                            roomBefore = roomBefore(item.stopSec, text.trim(), extra)
                         ) { b, a -> pads = b to a }
                         if (item.note.isNotEmpty()) {
                             Spacer(Modifier.height(8.dp))

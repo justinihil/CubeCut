@@ -44,8 +44,7 @@ data class CutItem(
     val userNote: String = "",            // your own note about this solve, written in the Gallery (the social media buttons add the platform's name to it)
     val edited: Boolean = false,          // true once you changed this cut yourself (its scramble, time, position, note, check, tags, penalty, buffers or Shared on) or added it: Find solves then leaves it alone
     val reviewed: Boolean = false,        // you marked its "check" as looked at: its scan note and timing warnings stop flagging it (a solve with no clip stays flagged)
-    val puzzle: String = "",              // the puzzle tag set on this clip itself ("" = follows its video's tag)
-    val category: String = "",            // the category tag set on this clip itself ("" = follows its video's tag)
+    val puzzle: String = "",              // the event tag set on this clip itself ("" = follows its video's tag, NO_TAG = none)
     val plus2Count: Int = 0,              // how many +2 penalties (0 = none); the time shown on the timer stays in timeText
     val dnf: Boolean = false,             // the solve counts as DNF; timeText still holds what the timer showed
     val beforePad: Double? = null,        // this clip's own "before" buffer in seconds (null = follows the video's slider)
@@ -216,7 +215,7 @@ object ClipExporter {
 
     /**
      * "Sunday practice_Solve_03_11.263s.mp4" ([prefix] = the session's title), or "..._Solve_03_unknown.mp4" when the time is not known.
-     * (3.2-B) A tagged clip has its tag after the title: "Sunday practice_3x3 OH_Solve_03_11.263s.mp4" ([tag] = tagLabel, "" = not tagged).
+     * (3.2-B) A tagged clip has its tag after the title: "Sunday practice_3x3 OH_Solve_03_11.263s.mp4" ([tag] = the event, "" = not tagged).
      * (3.2-C) A penalty changes the time part: "..._Solve_03_13.263s_plus2.mp4", "..._Solve_03_DNF_11.263s.mp4" (see fileTimePart).
      * Numbered like the Gallery ("Solve 3 of 20"), so clips from different videos never get the same name. Without a prefix (never
      * the case now, every export passes the title) it is just "Solve_03_11.263s.mp4", with the same numbering.

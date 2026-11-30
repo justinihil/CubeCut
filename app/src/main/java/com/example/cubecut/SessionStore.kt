@@ -66,8 +66,7 @@ class Footage(
     val timerCorners: String,     // the box around the timer (8 numbers, comma separated), for the Edit window's zoom
     val timerTyped: String,       // the number typed for a setup by hand (no longer read since 4.0-0)
     val trashedMs: Long,          // when CubeCut moved the video to the phone's trash (0 = it is not in the trash)
-    val puzzle: String = "",      // the puzzle tag of the whole video ("" = not tagged); a clip follows it unless the clip has its own
-    val category: String = "",    // the category tag of the whole video ("" = not tagged), followed the same way
+    val puzzle: String = "",      // the event tag of the whole video (3x3 OH...; "" = not tagged); a clip follows it unless the clip has its own
     val kind: String = KIND_SESSION,   // KIND_SESSION, or KIND_SINGLE for a clip of one solve (3.2-F)
     val trimStartSec: Double? = null,  // a single solve's trim, in seconds of the file (null = not trimmed: the whole file plays)
     val trimEndSec: Double? = null,
@@ -107,7 +106,7 @@ fun formatDate(ms: Long): String =
 object SessionStore {
 
     private const val DB_NAME = "cubecut_sessions.db"
-    private const val DB_VERSION = 12
+    private const val DB_VERSION = 13
 
     private class Helper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_VERSION) {
         override fun onConfigure(db: SQLiteDatabase) {
@@ -133,8 +132,8 @@ object SessionStore {
                         "timer_corners TEXT NOT NULL DEFAULT '', " +
                         "timer_typed TEXT NOT NULL DEFAULT '', " +
                         "trashed_ms INTEGER NOT NULL DEFAULT 0, " +
-                        "puzzle TEXT NOT NULL DEFAULT '', " +
-                        "category TEXT NOT NULL DEFAULT '', " +
+                        "puzzle TEXT NOT NULL DEFAULT '', " +                 // the event (4.0)
+                        "category TEXT NOT NULL DEFAULT '', " +               // not used since 4.0 (version 13)
                         "kind TEXT NOT NULL DEFAULT 'session', " +
                         "trim_start_sec REAL, " +
                         "trim_end_sec REAL, " +
@@ -154,8 +153,8 @@ object SessionStore {
                         "user_note TEXT NOT NULL DEFAULT '', " +
                         "user_edited INTEGER NOT NULL DEFAULT 0, " +
                         "reviewed INTEGER NOT NULL DEFAULT 0, " +
-                        "puzzle TEXT NOT NULL DEFAULT '', " +
-                        "category TEXT NOT NULL DEFAULT '', " +
+                        "puzzle TEXT NOT NULL DEFAULT '', " +                 // the event (4.0)
+                        "category TEXT NOT NULL DEFAULT '', " +               // not used since 4.0 (version 13)
                         "plus2_count INTEGER NOT NULL DEFAULT 0, " +
                         "dnf INTEGER NOT NULL DEFAULT 0, " +
                         "before_pad REAL, " +
@@ -281,6 +280,31 @@ object SessionStore {
                 // version 12 (CubeCut 4.0): a time already on the timer when the video began is no solve, so it is not kept any more
                 // (owner, 2026-11-27). Before, the scan saved it switched off and the editor listed it as "Not a clip".
                 db.execSQL("DELETE FROM cuts WHERE included = 0 AND note LIKE '$LEFTOVER_NOTE_START%'")
+            }
+            if (oldVersion < 13) {
+                // version 13 (CubeCut 4.0): the puzzle and the solve type are one tag, the event (owner, 2026-11-30): "3x3" + "OH"
+                // becomes "3x3 OH" in the `puzzle` column, and `category` is emptied and no longer used. A clip shows what it showed
+                // (clipEventOf). A tag isn't something a scan sets, so `user_edited` is left as it is.
+                val videos = HashMap<Long, Pair<String, String>>()
+                db.rawQuery("SELECT id, puzzle, category FROM footage", null).use { c ->
+                    while (c.moveToNext()) videos[c.getLong(0)] = Pair(c.getString(1), c.getString(2))
+                }
+                db.rawQuery("SELECT id, footage_id, puzzle, category FROM cuts WHERE puzzle <> '' OR category <> ''", null).use { c ->
+                    while (c.moveToNext()) {
+                        val (vp, vk) = videos[c.getLong(1)] ?: Pair("", "")
+                        val v = ContentValues()
+                        v.put("puzzle", clipEventOf(c.getString(2), c.getString(3), vp, vk))
+                        v.put("category", "")
+                        db.update("cuts", v, "id = ?", arrayOf(c.getLong(0).toString()))
+                    }
+                }
+                for ((id, tags) in videos) {
+                    if (tags.second.isEmpty()) continue
+                    val v = ContentValues()
+                    v.put("puzzle", eventOf(tags.first, tags.second))
+                    v.put("category", "")
+                    db.update("footage", v, "id = ?", arrayOf(id.toString()))
+                }
             }
         }
     }
@@ -496,7 +520,7 @@ object SessionStore {
                 "f.before_pad, f.after_pad, f.scramble_all, " +
                 "(SELECT COUNT(*) FROM cuts c WHERE c.footage_id = f.id), " +
                 "f.timer_frame_ms, f.timer_corners, f.timer_typed, f.trashed_ms, " +
-                "f.puzzle, f.category, f.kind, f.trim_start_sec, f.trim_end_sec, f.scan_state, f.cube, f.place " +
+                "f.puzzle, f.kind, f.trim_start_sec, f.trim_end_sec, f.scan_state, f.cube, f.place " +
                 "FROM footage f"
 
     private fun android.database.Cursor.doubleOrNull(i: Int): Double? = if (isNull(i)) null else getDouble(i)
@@ -507,9 +531,9 @@ object SessionStore {
         lastScanMs = c.getLong(8), beforePad = c.getFloat(9), afterPad = c.getFloat(10), scrambleAll = c.getInt(11) == 1,
         cutCount = c.getInt(12),
         timerFrameMs = c.getLong(13), timerCorners = c.getString(14), timerTyped = c.getString(15), trashedMs = c.getLong(16),
-        puzzle = c.getString(17), category = c.getString(18), kind = c.getString(19),
-        trimStartSec = c.doubleOrNull(20), trimEndSec = c.doubleOrNull(21), scanState = c.getString(22),
-        cube = c.getString(23), place = c.getString(24)
+        puzzle = c.getString(17), kind = c.getString(18),
+        trimStartSec = c.doubleOrNull(19), trimEndSec = c.doubleOrNull(20), scanState = c.getString(21),
+        cube = c.getString(22), place = c.getString(23)
     )
 
     fun getFootage(context: Context, id: Long): Footage? =
@@ -531,7 +555,7 @@ object SessionStore {
         db(context).query(
             "cuts", arrayOf(
                 "stop_sec", "time_text", "included", "note", "include_scramble", "user_note", "user_edited", "reviewed",
-                "puzzle", "category", "plus2_count", "dnf", "before_pad", "after_pad", "shared_on", "seen_ms", "cube"
+                "puzzle", "plus2_count", "dnf", "before_pad", "after_pad", "shared_on", "seen_ms", "cube"
             ),
             "footage_id = ?", arrayOf(footageId.toString()), null, null, "stop_sec ASC, id ASC"
         ).use { c ->
@@ -539,9 +563,9 @@ object SessionStore {
             while (c.moveToNext()) {
                 val cut = CutItem(
                     c.getDouble(0), c.getString(1), c.getInt(2) == 1, c.getString(3), c.getInt(4) == 1, c.getString(5), c.getInt(6) == 1, c.getInt(7) == 1,
-                    puzzle = c.getString(8), category = c.getString(9), plus2Count = c.getInt(10), dnf = c.getInt(11) == 1,
-                    beforePad = c.doubleOrNull(12), afterPad = c.doubleOrNull(13), sharedOn = decodeSharedOn(c.getString(14)),
-                    seenMs = c.getLong(15), cube = c.getString(16)
+                    puzzle = c.getString(8), plus2Count = c.getInt(9), dnf = c.getInt(10) == 1,
+                    beforePad = c.doubleOrNull(11), afterPad = c.doubleOrNull(12), sharedOn = decodeSharedOn(c.getString(13)),
+                    seenMs = c.getLong(14), cube = c.getString(15)
                 )
                 // every cut is a solve (see normalizeIncluded in RescanMerge.kt); (4.0) a "left over" one is never kept
                 if (!isLeftover(cut)) out.add(normalizeIncluded(cut))
@@ -583,7 +607,6 @@ object SessionStore {
                 v.put("user_edited", if (cut.edited) 1 else 0)
                 v.put("reviewed", if (cut.reviewed) 1 else 0)
                 v.put("puzzle", cut.puzzle)
-                v.put("category", cut.category)
                 v.put("plus2_count", cut.plus2Count)
                 v.put("dnf", if (cut.dnf) 1 else 0)
                 putPad(v, "before_pad", cut.beforePad)
@@ -745,11 +768,10 @@ object SessionStore {
         if (pad == null) v.putNull(column) else v.put(column, pad)
     }
 
-    /** Sets one clip's own puzzle and category tags ("" = follows its video's tag, NO_TAG = not tagged even if the video is). */
-    fun updateCutTags(context: Context, footageId: Long, stopSec: Double, puzzle: String, category: String) {
+    /** Sets one clip's own event tag ("" = follows its video's tag, NO_TAG = not tagged even if the video is). */
+    fun updateCutTags(context: Context, footageId: Long, stopSec: Double, puzzle: String) {
         val v = ContentValues()
         v.put("puzzle", puzzle)
-        v.put("category", category)
         updateCut(context, footageId, stopSec, v)
     }
 
@@ -783,10 +805,6 @@ object SessionStore {
         updateCut(context, footageId, stopSec, v)
     }
 
-    /**
-     * Tags a whole video with a puzzle and category ("" = not tagged). Its clips follow the tag unless they have their own. It is a
-     * video setting, like the scramble switch, so it leaves `user_edited` alone.
-     */
     /** (4.0-F) The video's cube model and place. A video setting, like its puzzle, so no clip is marked `edited`. Null = unchanged. */
     fun updateFootageCubePlace(context: Context, footageId: Long, cube: String?, place: String?) {
         val v = ContentValues()
@@ -802,10 +820,13 @@ object SessionStore {
         updateCut(context, footageId, stopSec, v)
     }
 
-    fun updateFootageTags(context: Context, footageId: Long, puzzle: String, category: String) {
+    /**
+     * Tags a whole video with an event ("" = not tagged). Its clips follow the tag unless they have their own. It is a video setting,
+     * like the scramble switch, so it leaves `user_edited` alone.
+     */
+    fun updateFootageTags(context: Context, footageId: Long, puzzle: String) {
         val v = ContentValues()
         v.put("puzzle", puzzle)
-        v.put("category", category)
         db(context).update("footage", v, "id = ?", arrayOf(footageId.toString()))
     }
 
@@ -864,7 +885,6 @@ object SessionStore {
             v.put("timer_corners", f.timerCorners)
             v.put("timer_typed", f.timerTyped)
             v.put("puzzle", f.puzzle)
-            v.put("category", f.category)
             v.put("cube", f.cube)
             v.put("place", f.place)
             v.put("kind", f.kind)
@@ -1253,12 +1273,13 @@ class GalleryClip(
         else -> "Solve"
     }
     val sharedList: List<String> get() = cut.sharedOn     // (3.2-E) where it was shared, set with the viewer's chips
-    /** The puzzle this clip counts as: its own tag, else its video's ("" = not tagged; NO_TAG on the clip also gives ""). */
+    /**
+     * The event this clip counts as: its own tag, else its video's ("" = not tagged; NO_TAG on the clip also gives ""). "3x3 OH",
+     * "Megaminx": what the cards show and what goes into an exported file's name.
+     */
     val puzzle: String get() = resolveTag(cut.puzzle, footage.puzzle)
-    /** The category this clip counts as: its own tag, else its video's ("" = not tagged; NO_TAG on the clip also gives ""). */
-    val category: String get() = resolveTag(cut.category, footage.category)
-    /** "3x3 OH", "Megaminx", "" (not tagged): what the cards show and what goes into an exported file's name. */
-    val tagText: String get() = tagLabel(puzzle, category)
+    val tagText: String get() = puzzle
+
     /** (4.0-F) The cube model this clip counts as: its own, else its video's ("" = not tagged). Not in file names. */
     val cube: String get() = resolveTag(cut.cube, footage.cube)
     /** (4.0-F) Where it was filmed: always its video's. */

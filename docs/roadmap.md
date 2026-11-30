@@ -189,9 +189,18 @@ In a competition video the timer (a Stackmat) is small and behind your hands whi
 To be shown in the app later, together; not written yet.
 - **Competition videos:** mostly one solve per video. Show the timer to the camera as soon as you can after the solve, and keep it there for a second or two before you stop recording; the clip ends there.
 - If you wait longer before showing it (signing the score sheet), a clip without the scramble may miss the start of the solve. It isn't marked to check (owner, 2026-11-29): look at it once if you leave the scramble out.
+- (Owner, 2026-11-30) **Before you export a competition solve:** its cut can be too late, so the clip may not start at the start of the solve. Fix it with the padding before the solve; *Up to the start of the video* lets it go past 8 s. With the scramble included, the clip already starts at 0:00.
 - A short video of two or three quick solves that ends with a seven-segment timer held up close is taken as a competition video: only its last solve is found.
 - A competition video filmed from more than a minute before the solve takes longer to scan.
 - Some displays aren't read (unlit segments nearly as dark as lit ones at an angle, very sharp close-ups, some timer models): add the solve by hand.
+
+### 4.0-M The owner's notes after using it (2026-11-30) 🔶
+- **Event instead of Puzzle and Solve type:** one tag, so *3x3* and *3x3 OH* are two groups, and a relay isn't tied to one puzzle. Choices: 3x3, 3x3 OH, 3x3 BLD, 2x2, 4x4 to 7x7, Megaminx, Pyraminx, Skewb, Square-1, Clock, FTO, Relay, PLL attack, or *Other* typed. Stored in the `puzzle` columns; DB v13 and old backups turn a puzzle and a type into an event (`eventOf`, `clipEventOf`: "3x3" + "OH" → "3x3 OH", Normal is left out), so every clip shows what it showed. The logo is the puzzle's the event starts with (`logoPuzzle`; Relay and other names a plain cube). *Group by Puzzle* is *Group by Event*; the solve type's filter is gone. Owner: convert, not drop (3.3 users have tags); "Event" kept (cubers say it at home too).
+- **Icons:** *Set tags…* has a tag, *Clip settings…* the gear, on both selection bars (`SettingButton`, `TagIcon`).
+- **The viewer's tags** are a button right under the clip's title ("3x3 OH · GAN 12 · Competition", or *Add tags*), with the tag icon; a tap opens the tag window. They were under *Solve*, which the owner didn't find; *Solve* now holds the penalty only.
+- **Before the solve past 8 s:** the switch *Up to the start of the video* under *Before* (the viewer and the editor's Edit window only, owner: not in *Clip settings* for many clips, each clip has its own room). On, the slider goes to the start of the video with − / + for 0.5 s; off, more than 8 s goes back to 8. For a timer shown late (a score sheet signed first). Nothing new is stored: the switch is on while Before is over 8 s.
+- **Select all per group:** while ticking, each group heading has *Select all* / *Unselect*, on both tabs; it also ticks the clips of a folded group (its heading says how many).
+- **Built 2026-11-30**; phone test steps 105 to 118.
 
 ### 4.0-T Phone test and test rounds ⬜
 - First, one numbered phone test list for 4.0-0 to 4.0-H, grouped by phase: given to the owner on 2026-11-26 and kept in `D:\CubeCutRef\v4.0-phone-test.md` (54 steps).
@@ -200,7 +209,8 @@ To be shown in the app later, together; not written yet.
 - The first thing to measure is whether the finder trusts a timer it sees for only one solve.
 
 ### 4.0-K Groups and the time filter 🔶
-The owner's notes of 2026-11-27, wanted in 4.0. *Sort → Group by* None / Session / Puzzle / Time on the Clips tab; *Group by month* in the Sessions *Sort* menu. Headings fold on a tap (remembered). Time bands by the size of the time, one rule for every puzzle (1 s below 20 s, 5 s below 1:00, 10 s below 2:00, then 1 min). *Filter → Faster than [__] s*. Also: *Type* became *Solve type*, a clip's tag window says the place is set per session, the progress bar counts what is left. Not asked, flagged: *Clear all* didn't clear the 4.0 filters (new only, cube, place, penalty) and didn't count them; it does now. (Owner, 2026-11-29) *Fold all* / *Open all* at the right of the line under *Clip settings*, only while grouped.
+The owner's notes of 2026-11-27, wanted in 4.0. *Sort → Group by* None / Session / Puzzle (Event since 4.0-M) / Time on the Clips tab;
+ *Group by month* in the Sessions *Sort* menu. Headings fold on a tap (remembered). Time bands by the size of the time, one rule for every puzzle (1 s below 20 s, 5 s below 1:00, 10 s below 2:00, then 1 min). *Filter → Faster than [__] s*. Also: *Type* became *Solve type*, a clip's tag window says the place is set per session, the progress bar counts what is left. Not asked, flagged: *Clear all* didn't clear the 4.0 filters (new only, cube, place, penalty) and didn't count them; it does now. (Owner, 2026-11-29) *Fold all* / *Open all* at the right of the line under *Clip settings*, only while grouped.
 
 ### 4.0-Z Release 4.0 ⬜
 

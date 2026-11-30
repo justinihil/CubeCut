@@ -12,7 +12,7 @@ Notes on history:
 
 ## [Unreleased]
 
-The saved data is upgraded to database v12 on first start.
+The saved data is upgraded to database v13 on first start.
 
 ### Added
 - **Competition videos:** when the timer is only shown at the end (you pick up the phone and hold it over the Stackmat after the solve), *Find solves* reads the time there first and lists the solve; its clip ends on the display and starts 4 s earlier than your padding, and the video's place becomes *Competition* if you hadn't set one.
@@ -25,7 +25,8 @@ The saved data is upgraded to database v12 on first start.
 - **Last copy of a solve:** deleting an exported clip whose original video is gone now warns in red that it is the last copy (also when several are deleted at once).
 - **Cube and place tags.** A video (and a clip, for the cube) can be tagged with the cube model you used (your own list: type a name once, then pick it) and where it was filmed: *Home*, *Competition* or *Other*. Importing one video asks its tags while Find solves runs (*Skip* is fine); with several, tick them on the Sessions tab and tap *Set tags…*.
 - **Filters** for cube, place, penalty (*With penalty*, *+2*, *DNF*, *No penalty*) and time (**Faster than [10] s**). *Clear all* now clears every filter.
-- **Groups with headings:** *Sort → Group by* Session, Puzzle or Time (sub-10, sub-11…) on the Clips tab, *Group by month* on the Sessions tab. Tap a heading to fold its group; *Fold all* / *Open all* under *Clip settings* does every group at once.
+- **Groups with headings:** *Sort → Group by* Session, Event or Time (sub-10, sub-11…) on the Clips tab, *Group by month* on the Sessions tab. Tap a heading to fold its group; *Fold all* / *Open all* under *Clip settings* does every group at once. While ticking, each heading has **Select all** for its group.
+- **Padding before the solve past 8 s:** the switch *Up to the start of the video* under *Before*, in the viewer and the editor's Edit window. The slider then goes as far back as the video allows, with − / + for half a second. For a timer shown late after the solve, as at a competition.
 - **Possible missed solves** after a scan in the background: the card says "N places to check" and the progress list *Check N*. Tap to see them; *Go there* opens the editor at that place, *Nothing here* drops it. Nothing pops up by itself.
 - *⋮ → Open in editor* on the Sessions tab. A video whose timer wasn't found opens in the editor with the steps to add its solves by hand; its card stops saying *Timer not found* once it has solves.
 - The viewer's *It's fine* looks as in the editor (an amber outlined button, then a green *✓ Checked*).
@@ -46,7 +47,9 @@ The saved data is upgraded to database v12 on first start.
 - **Padding sliders always show** in the viewer and the Edit window: grey with "same as the video" while a clip follows its video; moving one gives the clip its own. A clip whose time was read at the end says its 4 s extra next to *Before*.
 - **Find solves gets its pictures faster:** it only prepares the part of each picture around the timer (also for QiYi-like timers), skips frames no other frame needs, and its half-second steps may take a frame or two away when that needs less decoding (the cut itself is still found frame by frame).
 - A QiYi-like display whose digits ghost while they change can no longer make a running time look like a stopped one that the clock then picks.
-- The **Type** tag is now called **Solve type**. A clip's tag window says the place is set on the Sessions tab.
+- **One Event tag instead of Puzzle and Solve type:** 3x3, 3x3 OH, 3x3 BLD, 2x2 to 7x7, Megaminx, Pyraminx, Skewb, Square-1, Clock, FTO, Relay, PLL attack, or your own. So 3x3 and 3x3 OH are separate groups, and a relay isn't tied to one puzzle. Your tags are kept: "3x3" with "OH" becomes "3x3 OH" (also from a backup). The filter, *Group by* and the import question use the event. A clip's tag window says the place is set on the Sessions tab.
+- **The viewer shows a clip's tags under its title**, as a button with a tag icon ("3x3 OH · GAN 12 · Competition", or *Add tags*); tap it to change them. *Set tags…* and *Clip settings…* have a tag and a gear icon.
+
 - **Videos filmed one after another are found faster:** Find solves first looks for the timer where it was in the video before (it still has to see it run), and then uses the digits learned in the video before if they read this video's times right (else it learns them as usual, without reading the same stretch twice). That saves most of the time for short single-solve videos, above all with a QiYi-like timer.
 - **Copy report** in the progress panel (tap the bar above the tabs): for every video, how long it waited, got ready, found the timer (and the seven-segment part of it), scanned, closed the video and saved, anything in none of those, how warm the phone was, and where the time went; its first line names the build. To paste into a message.
 - While a video looks for its timer, its bar moves through the whole search, also when there is no timer to find (it stayed at a few percent).

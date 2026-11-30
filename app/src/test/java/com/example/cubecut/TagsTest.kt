@@ -34,27 +34,59 @@ class TagsTest {
 
     @Test
     fun clean_tidiesTypedNames_andMatchesTheButtons() {
-        assertEquals("Mirror blocks", cleanTag("  Mirror   blocks ", PUZZLES))
-        assertEquals("OH", cleanTag("oh", CATEGORIES))
-        assertEquals("Megaminx", cleanTag("MEGAMINX", PUZZLES))
-        assertEquals("", cleanTag(NO_TAG, PUZZLES))         // a typed "-" never becomes the hidden "not tagged" value
-        assertEquals(24, cleanTag("x".repeat(40), PUZZLES).length)
+        assertEquals("Mirror blocks", cleanTag("  Mirror   blocks ", EVENTS))
+        assertEquals("3x3 OH", cleanTag("3X3 oh", EVENTS))
+        assertEquals("Megaminx", cleanTag("MEGAMINX", EVENTS))
+        assertEquals("", cleanTag(NO_TAG, EVENTS))         // a typed "-" never becomes the hidden "not tagged" value
+        assertEquals(24, cleanTag("x".repeat(40), EVENTS).length)
+    }
+
+    // ------------------------------------------------------------ (4.0) the event: a puzzle and a solve type before
+
+    @Test
+    fun eventOf_joinsThePuzzleAndTheType_leavingNormalOut() {
+        assertEquals("3x3 OH", eventOf("3x3", "OH"))
+        assertEquals("3x3", eventOf("3x3", "Normal"))
+        assertEquals("3x3", eventOf("3x3", ""))
+        assertEquals("3x3 BLD", eventOf("3X3", "bld"))           // a fixed event in other capitals becomes the button's
+        assertEquals("2x2 Relay", eventOf("2x2", "Relay"))
+        assertEquals("OH", eventOf("", "OH"))
+        assertEquals("", eventOf("", "Normal"))                   // it said nothing
+        assertEquals("", eventOf("", ""))
+        // a typed name isn't cut short: nothing that was there is lost
+        assertEquals("Mirror blocks 3x3 PLL attack", eventOf("Mirror blocks 3x3", "PLL attack"))
     }
 
     @Test
-    fun label_leavesNormalOut_unlessItIsAllThereIs() {
-        assertEquals("3x3 OH", tagLabel("3x3", "OH"))
-        assertEquals("3x3", tagLabel("3x3", NORMAL_CATEGORY))
-        assertEquals("Normal", tagLabel("", NORMAL_CATEGORY))
-        assertEquals("BLD", tagLabel("", "BLD"))
-        assertEquals("", tagLabel("", ""))
+    fun clipEventOf_keepsWhatTheClipShowed() {
+        assertEquals("", clipEventOf("", "", "3x3", "OH"))             // follows its video: still follows it ("3x3 OH")
+        assertEquals("", clipEventOf("", "", "", ""))
+        assertEquals("2x2 OH", clipEventOf("2x2", "", "3x3", "OH"))    // own puzzle, the video's type
+        assertEquals("3x3 BLD", clipEventOf("", "BLD", "3x3", "OH"))   // the video's puzzle, own type
+        assertEquals("", clipEventOf("3x3", "OH", "3x3", "OH"))        // the same as the video: follows it
+        assertEquals(NO_TAG, clipEventOf(NO_TAG, NO_TAG, "3x3", "OH")) // "not this puzzle": not tagged
+        assertEquals("OH", clipEventOf(NO_TAG, "", "3x3", "OH"))       // only the puzzle untagged: the type is left
+        assertEquals("", clipEventOf(NO_TAG, NO_TAG, "", ""))          // not tagged in a video that isn't tagged either
+    }
+
+    @Test
+    fun logoPuzzle_isThePuzzleTheEventStartsWith() {
+        assertEquals("3x3", logoPuzzle("3x3 OH"))
+        assertEquals("3x3", logoPuzzle("3x3"))
+        assertEquals("4x4", logoPuzzle("4x4 bld"))                 // typed
+        assertEquals("3x3", logoPuzzle("PLL attack"))
+        assertEquals("Square-1", logoPuzzle("square-1"))
+        assertEquals("", logoPuzzle("Relay"))                      // a plain cube
+        assertEquals("", logoPuzzle("3x3x4"))                      // a whole word only
+        assertEquals("", logoPuzzle(""))
+        for (e in EVENTS) assertTrue(e, e == "Relay" || logoPuzzle(e).isNotEmpty())
     }
 
     @Test
     fun order_putsButtonsFirst_thenTypedNames() {
         assertEquals(
             listOf("3x3", "Clock", "Mirror", "zz custom"),
-            orderTags(listOf("zz custom", "Clock", "", "3x3", "Mirror", "3x3"), PUZZLES)
+            orderTags(listOf("zz custom", "Clock", "", "3x3", "Mirror", "3x3"), EVENTS)
         )
     }
 
@@ -101,9 +133,9 @@ class TagsTest {
         val f = Footage(
             id = 1, uri = "content://x", displayName = "a.mp4", sizeBytes = 1, durationMs = 1000, title = "a", dateTakenMs = 0,
             addedMs = 0, lastScanMs = 0, beforePad = 2.5f, afterPad = 2.5f, scrambleAll = true, cutCount = 1, timerFrameMs = -1,
-            timerCorners = "", timerTyped = "", trashedMs = 0, puzzle = "3x3", category = "OH"
+            timerCorners = "", timerTyped = "", trashedMs = 0, puzzle = "3x3 OH"
         )
-        val unticked = GalleryClip(f, 0, 1, CutItem(10.0, "9.000", true, "", true, puzzle = NO_TAG, category = NO_TAG), null, false)
+        val unticked = GalleryClip(f, 0, 1, CutItem(10.0, "9.000", true, "", true, puzzle = NO_TAG), null, false)
         assertEquals("", unticked.puzzle)
         assertEquals("", unticked.tagText)
         assertEquals("3x3 OH", GalleryClip(f, 0, 1, CutItem(10.0, "9.000", true, "", true), null, false).tagText)
@@ -122,12 +154,13 @@ class TagsTest {
     }
 
     @Test
-    fun followsVideoTags_ignoresTheSameTagStoredOnTheClip() {
-        assertTrue(followsVideoTags("3x3", "", "3x3", "OH"))
-        assertTrue(followsVideoTags("3x3", "OH", "3x3", "OH"))
-        assertFalse(followsVideoTags("3x3", "BLD", "3x3", "OH"))
-        assertFalse(followsVideoTags(NO_TAG, NO_TAG, "3x3", ""))
+    fun followsVideoTag_ignoresTheSameTagStoredOnTheClip() {
+        assertTrue(followsVideoTag("", "3x3 OH"))
+        assertTrue(followsVideoTag("3x3 OH", "3x3 OH"))
+        assertFalse(followsVideoTag("3x3 BLD", "3x3 OH"))
+        assertFalse(followsVideoTag(NO_TAG, "3x3"))
     }
+
 
     // ------------------------------------------------------------ (4.0-F) cube, place, penalty filter
 

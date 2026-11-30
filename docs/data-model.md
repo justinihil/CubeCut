@@ -38,8 +38,8 @@ erDiagram
     text timer_corners "v3; 8 doubles, comma separated: the timer box"
     text timer_typed "v3; not read since 4.0-0"
     int trashed_ms "v4; 0 = not in trash"
-    text puzzle "v7; '' = not tagged"
-    text category "v7; '' = not tagged"
+    text puzzle "v7; the event since v13 (3x3 OH...); '' = not tagged"
+    text category "v7; not used since v13 (always '')"
     text kind "v7; session or single (3.2-F)"
     real trim_start_sec "v7; NULL = untrimmed (3.2-F)"
     real trim_end_sec "v7; NULL = untrimmed (3.2-F)"
@@ -58,8 +58,8 @@ erDiagram
     text user_note "v2; free text + social-media words"
     int user_edited "v5; protects the cut from re-scan"
     int reviewed "v6; It's fine"
-    text puzzle "v7; '' = follows the video"
-    text category "v7; '' = follows the video"
+    text puzzle "v7; the event since v13; '' = follows the video"
+    text category "v7; not used since v13 (always '')"
     int plus2_count "v7; default 0"
     int dnf "v7; default 0"
     real before_pad "v7; NULL = follows the video"
@@ -105,6 +105,7 @@ Migrations (`onUpgrade`) only add, one `if (oldVersion < N)` block per version:
 | v10 | `cuts.seen_ms` (4.0-D), set to the upgrade time for every cut already saved |
 | v11 | `footage.cube`, `footage.place`, `cuts.cube` (4.0-F) |
 | v12 | No new column: the left-over cuts (`included = 0`, note starting `LEFTOVER_NOTE_START`) are deleted. They are never saved again (`withoutLeftovers` in `saveSession`, `loadCuts` and the scan's save) |
+| v13 | No new column: the puzzle and the solve type become one tag, the event, in `puzzle` (see [The event](#the-event-v13)); `category` is emptied and no longer read or written |
 
 ### v7 fields (3.2)
 
@@ -112,8 +113,8 @@ Added in 3.2-A with no UI; the later 3.2 phases build the screens. Every default
 
 | Field | Meaning | Set by |
 |---|---|---|
-| `footage.puzzle`, `footage.category` | The video's tags. `''` = not tagged | `updateFootageTags` (a video setting, so no `user_edited`) |
-| `cuts.puzzle`, `cuts.category` | The clip's own tags. `''` = follows the video; `'-'` (`NO_TAG`) = not tagged even if the video is (the editor's *not this puzzle* untick, 3.2-B). A typed *Other* name is stored as typed (`cleanTag`). A clip tag that comes out the same as its video's is written as `''` (`normalizeClipTag`, from 3.3), so it follows the video; rows written before that may still hold the video's name and show the same. `resolveTag` / `GalleryClip.puzzle` / `.category` resolve this | `updateCutTags`; the editor's untick goes through `saveSession` with `edited` set |
+| `footage.puzzle` (`category` until v13) | The video's tag: since v13 the event. `''` = not tagged | `updateFootageTags` (a video setting, so no `user_edited`) |
+| `cuts.puzzle` (`category` until v13) | The clip's own tag: since v13 the event. `''` = follows the video; `'-'` (`NO_TAG`) = not tagged even if the video is (the editor's *not this event* untick, 3.2-B). A typed *Other* name is stored as typed (`cleanTag`). A clip tag that comes out the same as its video's is written as `''` (`normalizeClipTag`, from 3.3), so it follows the video; rows written before that may still hold the video's name and show the same. `resolveTag` / `GalleryClip.puzzle` resolve this | `updateCutTags`; the editor's untick goes through `saveSession` with `edited` set |
 | `cuts.plus2_count`, `cuts.dnf` | The penalty (3.2-C). `time_text` keeps what the timer showed, so the solve-only start and the export link don't move. Only what is shown (`shownTime`, `clipTitle`), the sort and *best* (`GalleryClip.seconds` = `penalisedSeconds`: +2 s each, DNF = none) and the file name (`fileTimePart`) use the penalty. DNF and +2 exclude each other in the UI | `updateCutPenalty` (viewer sheet); the Edit window through `saveSession` with `edited` set |
 | `cuts.before_pad`, `cuts.after_pad` | The clip's own buffers in seconds (3.2-D: *Follow video* / *Custom*). NULL = follows the video's slider. `computeClips` uses them for that clip only; its `after_pad` also moves where the next scramble starts | `updateCutPads` (viewer sheet); the Edit window through `saveSession` with `edited` set |
 | `cuts.shared_on` | Where the clip was shared: names from `SOCIAL_PLATFORMS`, comma separated (`encodeSharedOn` / `decodeSharedOn`) | `updateCutSharedOn` (the viewer's *Shared on* chips, 3.2-E). The note is separate text; the one-off v7 fill was the only time it was read from the note |
@@ -139,9 +140,20 @@ On a match it refreshes the stored uri, name and size, and returns `isNew = fals
 
 Before 4.0 the same columns could hold a timer set up **by hand** (a picture time, the four corners and the typed number; [ADR-0017](adr/0017-finder-first-setup-by-hand-as-backup.md)). 4.0-0 removed that setup: such a row is never read as one any more, its corners still serve the zoom until the next scan replaces them, and the columns stay so old rows and backups load unchanged.
 
+## The event (v13)
+
+(4.0-M, owner 2026-11-30) A video's and a clip's event ("3x3 OH", "Megaminx", "Relay", a typed name) is one tag in the `puzzle` columns. Before, it was a puzzle (`puzzle`) and a solve type (`category`: Normal, OH, BLD, Relay, PLL attack), so 3x3 and 3x3 OH were one group and a relay had one puzzle. The code still calls the field `puzzle` (`Footage.puzzle`, `CutItem.puzzle`, `GalleryClip.puzzle`, `TagChoice.puzzle`); `TagKind.EVENT` and `EVENTS` are its kind and choices.
+
+The v13 upgrade and a backup from before 4.0 turn the two into one, so every clip shows what it showed:
+- a video: `eventOf(puzzle, category)`: the two joined with a space, *Normal* left out ("3x3" + "OH" → "3x3 OH", "3x3" + "Normal" → "3x3", "" + "Normal" → ""); a result that is a fixed event in other capitals becomes that event; a long typed name isn't cut short;
+- a clip: `clipEventOf(own puzzle, own category, video puzzle, video category)`: the event it showed (each half its own, else the video's), stored as `''` when that is the video's event and as `NO_TAG` when it is empty under a tagged video.
+
+`user_edited` is left as it is: a tag isn't something a scan sets. The `category` columns stay (SQLite keeps them) but are always `''`; a backup no longer writes `category`. The old Gallery setting `category_filter` is removed on the next save.
+
 ## Cube and place (v11)
 
-`footage.cube` and `cuts.cube` work exactly like the puzzle (`''` on a clip = follows the video, `NO_TAG` = not tagged, a typed name as typed, `resolveTag`); the names already used are the list to pick from. `footage.place` is one of `PLACES` or `''`, on the video only. `updateFootageCubePlace` is a video setting (no `user_edited`); `updateCutCube` sets `user_edited`, and `withUserFieldsOf` carries `cube` over a re-scan. The cube is not part of exported file names. The backup writes all three; older backups restore them empty.
+`footage.cube` and `cuts.cube` work exactly like the event (`''` on a clip
+ = follows the video, `NO_TAG` = not tagged, a typed name as typed, `resolveTag`); the names already used are the list to pick from. `footage.place` is one of `PLACES` or `''`, on the video only. `updateFootageCubePlace` is a video setting (no `user_edited`); `updateCutCube` sets `user_edited`, and `withUserFieldsOf` carries `cube` over a re-scan. The cube is not part of exported file names. The backup writes all three; older backups restore them empty.
 
 ## New clips (v10)
 

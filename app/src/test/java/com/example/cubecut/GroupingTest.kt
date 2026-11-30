@@ -53,10 +53,18 @@ class GroupingTest {
     }
 
     @Test
-    fun puzzlesInTagOrderThenTypedThenNotTagged() {
-        val g = groupByPuzzle(listOf("4x4", "", "Mirror", "3x3", "4x4", "Axis")) { it }
-        assertEquals(listOf("3x3", "4x4", "Axis", "Mirror", "Not tagged"), g.map { it.title })
-        assertEquals(2, g[1].items.size)
+    fun eventsInTagOrderThenTypedThenNotTagged() {
+        val g = groupByEvent(listOf("4x4", "", "Mirror", "3x3 OH", "3x3", "4x4", "Axis")) { it }
+        // (4.0) 3x3 and 3x3 OH are two groups
+        assertEquals(listOf("3x3", "3x3 OH", "4x4", "Axis", "Mirror", "Not tagged"), g.map { it.title })
+        assertEquals(2, g[2].items.size)
+    }
+
+    @Test
+    fun theGroupingSavedBefore4_0IsTheEvent() {
+        assertEquals(ClipGroup.EVENT, ClipGroup.from("PUZZLE"))
+        assertEquals(ClipGroup.EVENT, ClipGroup.from("EVENT"))
+        assertEquals(ClipGroup.NONE, ClipGroup.from(null))
     }
 
     @Test

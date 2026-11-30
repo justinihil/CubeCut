@@ -67,17 +67,17 @@ import kotlinx.coroutines.withContext
 
 // ---------------------------------------------------------------------------------------
 // (3.2-F) Clips of single solves, imported as "One solve" before 4.0. Such a single solve skipped Find solves: its time was typed in
-// the viewer, over the video (penalty, puzzle and trim are in the details). Untrimmed, the file itself is the clip (nothing to export);
+// the viewer, over the video (penalty, event and trim are in the details). Untrimmed, the file itself is the clip (nothing to export);
 // trimmed, it is exported as a copy like any clip. The solve stops where the clip ends. It never opens in the editor.
 // (4.0-C) Import no longer asks: every video is scanned, and a video of one solve is a session with one solve. The old single solves
 // keep working as they are, and are listed under Sessions too (switch: Single solves).
 // ---------------------------------------------------------------------------------------
 
-/** What the single-solve window gives back. [puzzle] / [category]: null = not asked (editing), else the video's tags ("" = none). */
+/** What the single-solve window gives back. [puzzle]: null = not asked (editing), else the video's event ("" = none). */
 class SingleSolveInput(
     val timeText: String, val plus2Count: Int, val dnf: Boolean,
     val trimStart: Double?, val trimEnd: Double?,
-    val puzzle: String?, val category: String?
+    val puzzle: String?
 )
 
 /** A single solve picked again with Import video: it is already in the Gallery. *Show it* opens it in the viewer. */
@@ -127,7 +127,7 @@ private fun TrimFrame(uri: Uri, ms: Long, label: String, modifier: Modifier = Mo
 }
 
 /**
- * The single-solve window: time, penalty ([askPenalty]), puzzle ([askPuzzle]) and an optional trim. Used to import a single solve
+ * The single-solve window: time, penalty ([askPenalty]), event ([askPuzzle]) and an optional trim. Used to import a single solve
  * and (time and trim only) to edit one from the viewer. [durationMs] is the file's length. Save waits for a readable time.
  */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -149,7 +149,6 @@ fun SingleSolveDialog(
     var plus2 by remember { mutableStateOf(0) }
     var dnf by remember { mutableStateOf(false) }
     var puzzle by remember { mutableStateOf("") }
-    var category by remember { mutableStateOf("") }
     var tagWindow by remember { mutableStateOf(false) }
     var trim by remember { mutableStateOf(startTrim.first != null || startTrim.second != null) }
     var range by remember {
@@ -181,7 +180,7 @@ fun SingleSolveDialog(
                     Spacer(Modifier.height(8.dp))
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
-                            "Puzzle: " + tagLabel(puzzle, category).ifEmpty { "not tagged" },
+                            "Event: " + puzzle.ifEmpty { "not tagged" },
                             style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f)
                         )
                         TextButton(onClick = { tagWindow = true }) { Text("Choose…") }
@@ -222,7 +221,7 @@ fun SingleSolveDialog(
                 onSave(
                     SingleSolveInput(
                         text.trim(), plus2, dnf, start, end,
-                        if (askPuzzle) puzzle else null, if (askPuzzle) category else null
+                        if (askPuzzle) puzzle else null
                     )
                 )
             }) { Text("Save") }
@@ -231,16 +230,15 @@ fun SingleSolveDialog(
     )
     if (tagWindow) {
         TagDialog(
-            title = "Which puzzle is this?",
+            title = "Which event is this?",
             puzzle = puzzle,
-            category = category,
             forClip = false,
             onDismiss = { tagWindow = false },
             onDone = { choice ->
                 tagWindow = false
                 puzzle = choice.puzzle ?: puzzle
-                category = choice.category ?: category
             }
+
         )
     }
 }

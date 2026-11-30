@@ -20,7 +20,7 @@ import java.util.Calendar
 import java.util.TimeZone
 import kotlin.math.floor
 
-// (4.0) Grouping the Gallery's tabs (owner, 2026-11-27): the Clips tab by session, puzzle or time band, the Sessions tab by month. Each
+// (4.0) Grouping the Gallery's tabs (owner, 2026-11-27): the Clips tab by session, event or time band, the Sessions tab by month. Each
 // group has a heading you tap to fold it. Plain functions over lists, no Android, so they are unit tested (GroupingTest).
 
 /** Time bands are 1 s wide below this many seconds (sub-9, sub-10 … sub-20)… */
@@ -34,11 +34,11 @@ private const val TEN_SECOND_BANDS_BELOW = 120
 enum class ClipGroup(val label: String, val prefix: String) {
     NONE("None", ""),
     SESSION("Session", "s:"),
-    PUZZLE("Puzzle", "p:"),
+    EVENT("Event", "p:"),             // (4.0) was Puzzle (saved as "PUZZLE"); its folded groups keep their "p:" keys
     TIME("Time", "t:");
 
     companion object {
-        fun from(name: String?): ClipGroup = entries.firstOrNull { it.name == name } ?: NONE
+        fun from(name: String?): ClipGroup = if (name == "PUZZLE") EVENT else entries.firstOrNull { it.name == name } ?: NONE
     }
 }
 
@@ -112,11 +112,14 @@ fun <T> groupByTime(items: List<T>, slowestFirst: Boolean, secondsOf: (T) -> Dou
     return if (untimed.isEmpty()) groups else groups + ListGroup(ClipGroup.TIME.prefix + "none", NO_TIME_GROUP, untimed)
 }
 
-/** Groups by puzzle: the puzzles in the tag window's order ([PUZZLES]), then typed ones A-Z, then the clips not tagged ([puzzleOf] ""). */
-fun <T> groupByPuzzle(items: List<T>, puzzleOf: (T) -> String): List<ListGroup<T>> {
-    val byPuzzle = items.groupBy(puzzleOf)
-    val order = byPuzzle.keys.sortedWith(compareBy<String>({ it.isEmpty() }, { PUZZLES.indexOf(it).let { i -> if (i < 0) PUZZLES.size else i } }, { it.lowercase() }))
-    return order.map { ListGroup(ClipGroup.PUZZLE.prefix + it, it.ifEmpty { "Not tagged" }, byPuzzle.getValue(it)) }
+/**
+ * Groups by event: the events in the tag window's order ([EVENTS]), then typed ones A-Z, then the clips not tagged ([tagOf] "").
+ * (4.0, owner 2026-11-30) 3x3 and 3x3 OH are two groups: the event is one tag now, no longer a puzzle with a solve type.
+ */
+fun <T> groupByEvent(items: List<T>, tagOf: (T) -> String): List<ListGroup<T>> {
+    val byEvent = items.groupBy(tagOf)
+    val order = byEvent.keys.sortedWith(compareBy<String>({ it.isEmpty() }, { EVENTS.indexOf(it).let { i -> if (i < 0) EVENTS.size else i } }, { it.lowercase() }))
+    return order.map { ListGroup(ClipGroup.EVENT.prefix + it, it.ifEmpty { "Not tagged" }, byEvent.getValue(it)) }
 }
 
 private val MONTHS = listOf(

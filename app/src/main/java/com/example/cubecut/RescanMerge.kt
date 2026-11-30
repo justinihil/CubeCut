@@ -75,7 +75,7 @@ private fun sameSolve(a: CutItem, b: CutItem): Boolean {
  * net for a field that is ever set without that mark, so a re-scan can only change what the scan itself reads.
  */
 private fun CutItem.withUserFieldsOf(old: CutItem): CutItem = copy(
-    userNote = old.userNote, puzzle = old.puzzle, category = old.category, plus2Count = old.plus2Count, dnf = old.dnf,
+    userNote = old.userNote, puzzle = old.puzzle, plus2Count = old.plus2Count, dnf = old.dnf,
     beforePad = old.beforePad, afterPad = old.afterPad, sharedOn = old.sharedOn, seenMs = old.seenMs, cube = old.cube
 )
 

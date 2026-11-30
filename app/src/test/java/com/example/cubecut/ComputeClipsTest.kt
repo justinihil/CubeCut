@@ -189,7 +189,7 @@ class ComputeClipsTest {
     @Test
     fun newFieldsOtherThanPads_neverMoveAClip() {
         val plain = listOf(cut(30.0, "10.000"), cut(60.0, "12.000", scramble = false))
-        val tagged = plain.map { it.copy(puzzle = "3x3", category = "OH", plus2Count = 2, dnf = true, sharedOn = listOf("TikTok")) }
+        val tagged = plain.map { it.copy(puzzle = "3x3 OH", plus2Count = 2, dnf = true, sharedOn = listOf("TikTok")) }
         val a = computeClips(plain, 2.0, 3.0, 100.0)
         val b = computeClips(tagged, 2.0, 3.0, 100.0)
         assertEquals(a.map { Triple(it.startSec, it.endSec, it.solveStartSec) }, b.map { Triple(it.startSec, it.endSec, it.solveStartSec) })
