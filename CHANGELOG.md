@@ -68,6 +68,10 @@ The saved data is upgraded to database v13 on first start.
 - The Gallery's *Footage* tab is now called **Sessions**.
 - **Smaller app:** the image library OpenCV is no longer needed (the debug APK went from 66 to 40 MB). Find solves reads the same pictures as before.
 
+### Fixed
+- **Importing many videos at once** says so at once and counts them under the tabs ("Importing 160 videos: 37 of 160…"). Before, nothing showed for many seconds.
+- **Back from the editor**, the Sessions tab waits longer for its grid or list to appear before scrolling to the video and lighting it up (it gave up after about a second, e.g. while Find solves was busy).
+
 ## [3.3.0] - 2026-11-26
 
 Find solves without a timer setup. CubeCut finds the timer in the video by itself, reads csTimer, flowtimer.io and QiYi-like displays, and points out where a solve may be missing. The saved data is upgraded to database v8 on first start; solves, tags, penalties, exports and backups from 3.2 carry over. Backup and restore from 3.2 now also passed a phone test: a backup, a restore after a reinstall, and reconnecting videos and exported clips.

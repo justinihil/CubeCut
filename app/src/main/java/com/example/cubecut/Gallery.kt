@@ -662,18 +662,25 @@ private suspend fun <T> awaitRow(rows: () -> List<GroupRow<T>>, match: (T) -> Bo
     while (true) {
         val i = rows().indexOfFirst { it is GroupRow.Item && match(it.item) }
         if (i >= 0) return i
-        if (tries++ >= 30) return null
+        if (tries++ >= REVEAL_WAIT_FRAMES / 2) return null
         delay(16)
     }
 }
 
 /**
- * Makes sure item [index] of a grid is fully on screen. If it has to scroll, the item ends up roughly in the middle. Waits (up to about a
- * second) for the grid to be laid out first, because it may only just have appeared.
+ * (4.0-N, owner 2026-12-01) How long (in frames of 16 ms) the light-up after the editor waits for the list or grid to be laid out: about
+ * 5 s. It was about 1 s, and back from the editor the Sessions grid no longer scrolled to the video (seen during a batch of 160 videos,
+ * with Find solves busy in the background: a grid of pictures may take longer than that to appear).
+ */
+private const val REVEAL_WAIT_FRAMES = 300
+
+/**
+ * Makes sure item [index] of a grid is fully on screen. If it has to scroll, the item ends up roughly in the middle. Waits (up to
+ * [REVEAL_WAIT_FRAMES]) for the grid to be laid out first, because it may only just have appeared.
  */
 private suspend fun revealGridItem(state: LazyGridState, index: Int) {
     var tries = 0
-    while (state.layoutInfo.totalItemsCount <= index && tries < 60) {
+    while (state.layoutInfo.totalItemsCount <= index && tries < REVEAL_WAIT_FRAMES) {
         delay(16)
         tries++
     }
@@ -683,7 +690,7 @@ private suspend fun revealGridItem(state: LazyGridState, index: Int) {
     if (seen != null && seen.offset.y >= before.viewportStartOffset && seen.offset.y + seen.size.height <= before.viewportEndOffset) return
     state.scrollToItem(index)
     tries = 0
-    while (state.layoutInfo.visibleItemsInfo.none { it.index == index } && tries < 10) {
+    while (state.layoutInfo.visibleItemsInfo.none { it.index == index } && tries < REVEAL_WAIT_FRAMES / 5) {
         delay(16)
         tries++
     }
@@ -697,7 +704,7 @@ private suspend fun revealGridItem(state: LazyGridState, index: Int) {
 /** The same as [revealGridItem], for a list. */
 private suspend fun revealListItem(state: LazyListState, index: Int) {
     var tries = 0
-    while (state.layoutInfo.totalItemsCount <= index && tries < 60) {
+    while (state.layoutInfo.totalItemsCount <= index && tries < REVEAL_WAIT_FRAMES) {
         delay(16)
         tries++
     }
@@ -707,7 +714,7 @@ private suspend fun revealListItem(state: LazyListState, index: Int) {
     if (seen != null && seen.offset >= before.viewportStartOffset && seen.offset + seen.size <= before.viewportEndOffset) return
     state.scrollToItem(index)
     tries = 0
-    while (state.layoutInfo.visibleItemsInfo.none { it.index == index } && tries < 10) {
+    while (state.layoutInfo.visibleItemsInfo.none { it.index == index } && tries < REVEAL_WAIT_FRAMES / 5) {
         delay(16)
         tries++
     }
@@ -1831,8 +1838,11 @@ fun GalleryScreen(ui: GalleryUiState, onOpenEditor: (EditorRequest) -> Unit) {
         }
         scope.launch {
             var failed = 0
-            val made = withContext(Dispatchers.IO) {
-                uris.mapNotNull { uri ->
+            val made = ArrayList<Footage>()
+            for ((i, uri) in uris.withIndex()) {
+                // (4.0-N, owner 2026-12-01) many videos take a while: count them under the tabs as they go
+                if (uris.size > 1) message = "Importing ${uris.size} videos: ${i + 1} of ${uris.size}…"
+                val f = withContext(Dispatchers.IO) {
                     try {
                         val dur = readDurationMs(context, uri)
                         if (dur <= 0) null
@@ -1841,8 +1851,9 @@ fun GalleryScreen(ui: GalleryUiState, onOpenEditor: (EditorRequest) -> Unit) {
                         throw e
                     } catch (e: Exception) {
                         null
-                    }.also { if (it == null) failed++ }
+                    }
                 }
+                if (f == null) failed++ else made.add(f)
             }
             for (f in made) AnalysisQueue.enqueue(context, f)
             message = listOfNotNull(
@@ -1868,9 +1879,15 @@ fun GalleryScreen(ui: GalleryUiState, onOpenEditor: (EditorRequest) -> Unit) {
     }
     val importPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         if (uris.isEmpty()) return@rememberLauncherForActivityResult
-        for (u in uris) SessionStore.keepAccess(context, u)
+        // (4.0-N, owner 2026-12-01) with 160 videos nothing showed for many seconds while each was checked: say so at once, and count
+        val picked = uris.distinct()
+        if (picked.size > 1) message = "Importing ${picked.size} videos…"
         scope.launch {
-            val known = uris.distinct().map { it to findImportedBefore(context, it) }
+            withContext(Dispatchers.IO) { for (u in picked) SessionStore.keepAccess(context, u) }
+            val known = picked.mapIndexed { i, u ->
+                if (picked.size > 1) message = "Importing ${picked.size} videos: checking ${i + 1} of ${picked.size}…"
+                u to findImportedBefore(context, u)
+            }
             if (known.size == 1) {
                 val (uri, k) = known[0]
                 when {
