@@ -226,6 +226,26 @@ internal fun votedTime(votes: Map<String, Int>): Pair<String, Int>? =
 private class EndRead(val text: String, val height: Double, val box: Area)
 
 /**
+ * The grids through a first [row]: the one [SegmentGrid.through] makes (4 digits or more), or (4.0-N) for a row of 3 digits, the grids
+ * with a 4th place on either side, one pitch away (the narrower of its two gaps; the other may hold the point). Held up close, a display's
+ * row often lost one digit (the owner's not-found videos: "652" of 6.520, its 0 a clean blob of its own), and a grid needs 4. Whether a
+ * digit is there is for the grid's reading to say ([heldSegmentRow]: every digit sure), and the vote for the pictures. Only grids with 3
+ * decimals: a Stackmat shows 3 (both of the owner's models), and as 2 such grids read "5.09" for 5.097 in more pictures than 5.097 itself.
+ */
+private fun gridsThrough(row: SegmentRow): List<SegmentGrid> {
+    SegmentGrid.through(row)?.let { return listOf(it) }
+    val r = row.rights
+    if (r.size != 3) return emptyList()
+    val pitch = minOf(r[1] - r[0], r[2] - r[1])
+    if (pitch <= 0.0) return emptyList()
+    return listOf(r[0] - pitch, r[2] + pitch).mapNotNull { extra ->
+        val rights = (r.toList() + extra).sorted().toDoubleArray()
+        SegmentGrid.through(SegmentRow(row.text, row.score, row.turn, row.slope, row.lean, row.height, row.digitWidth, row.top, row.bottom, rights, row.dark))
+            ?.takeIf { it.decimals == 3 }
+    }
+}
+
+/**
  * The times one picture shows. Where two reads overlap and go together, only the one with taller digits is kept: the other read part of
  * its digits. (4.0-N) Two that overlap and don't go together are both kept, for [END_CLEAR]: 155054 read 47.520 and 41.520 at the same
  * place, the taller grid a little too high (the 7 lost its top bar), and only that wrong one was kept, in 10 pictures.
@@ -234,8 +254,8 @@ private fun endReads(g: GrayPic): List<String> {
     val all = ArrayList<EndRead>()
     // (a patterned mat makes hundreds of rows of 1s; a display held up close is big)
     val rows = segmentRows(g).filter { it.score >= END_ROW_WORTH && it.height >= END_MIN_DIGIT * g.w && !it.text.all { c -> c == '1' } }
-    for (row in rows.take(END_ROWS_CHECKED)) {
-        val grid = SegmentGrid.through(row)?.widenedIn(g) ?: continue
+    for (row in rows.take(END_ROWS_CHECKED)) for (through in gridsThrough(row)) {
+        val grid = through.widenedIn(g)
         val (r, here) = heldSegmentRow(grid, g) ?: continue
         if (here.gap < END_POINT_GAP * here.pitch) continue
         all.add(EndRead(withMinutes(onlyLit(r.text, here, g), here, g), here.height, Area(r.left, r.top, r.right, r.bottom)))
