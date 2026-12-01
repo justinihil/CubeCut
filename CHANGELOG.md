@@ -70,7 +70,8 @@ The saved data is upgraded to database v13 on first start.
 
 ### Fixed
 - **Importing many videos at once** says so at once and counts them under the tabs ("Importing 160 videos: 37 of 160…"). Before, nothing showed for many seconds.
-- **Back from the editor**, the Sessions tab waits longer for its grid or list to appear before scrolling to the video and lighting it up (it gave up after about a second, e.g. while Find solves was busy).
+- **Back from the editor in grid view**, the Sessions tab scrolls to the video and lights it up again (it stayed at the top; the list view worked). The same for the Clips tab's grid, back from a clip.
+- In list view, changing the order or a filter scrolls the list back to the top again, as the grid does.
 
 ## [3.3.0] - 2026-11-26
 

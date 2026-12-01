@@ -662,25 +662,18 @@ private suspend fun <T> awaitRow(rows: () -> List<GroupRow<T>>, match: (T) -> Bo
     while (true) {
         val i = rows().indexOfFirst { it is GroupRow.Item && match(it.item) }
         if (i >= 0) return i
-        if (tries++ >= REVEAL_WAIT_FRAMES / 2) return null
+        if (tries++ >= 30) return null
         delay(16)
     }
 }
 
 /**
- * (4.0-N, owner 2026-12-01) How long (in frames of 16 ms) the light-up after the editor waits for the list or grid to be laid out: about
- * 5 s. It was about 1 s, and back from the editor the Sessions grid no longer scrolled to the video (seen during a batch of 160 videos,
- * with Find solves busy in the background: a grid of pictures may take longer than that to appear).
- */
-private const val REVEAL_WAIT_FRAMES = 300
-
-/**
- * Makes sure item [index] of a grid is fully on screen. If it has to scroll, the item ends up roughly in the middle. Waits (up to
- * [REVEAL_WAIT_FRAMES]) for the grid to be laid out first, because it may only just have appeared.
+ * Makes sure item [index] of a grid is fully on screen. If it has to scroll, the item ends up roughly in the middle. Waits (up to about a
+ * second) for the grid to be laid out first, because it may only just have appeared.
  */
 private suspend fun revealGridItem(state: LazyGridState, index: Int) {
     var tries = 0
-    while (state.layoutInfo.totalItemsCount <= index && tries < REVEAL_WAIT_FRAMES) {
+    while (state.layoutInfo.totalItemsCount <= index && tries < 60) {
         delay(16)
         tries++
     }
@@ -690,7 +683,7 @@ private suspend fun revealGridItem(state: LazyGridState, index: Int) {
     if (seen != null && seen.offset.y >= before.viewportStartOffset && seen.offset.y + seen.size.height <= before.viewportEndOffset) return
     state.scrollToItem(index)
     tries = 0
-    while (state.layoutInfo.visibleItemsInfo.none { it.index == index } && tries < REVEAL_WAIT_FRAMES / 5) {
+    while (state.layoutInfo.visibleItemsInfo.none { it.index == index } && tries < 10) {
         delay(16)
         tries++
     }
@@ -704,7 +697,7 @@ private suspend fun revealGridItem(state: LazyGridState, index: Int) {
 /** The same as [revealGridItem], for a list. */
 private suspend fun revealListItem(state: LazyListState, index: Int) {
     var tries = 0
-    while (state.layoutInfo.totalItemsCount <= index && tries < REVEAL_WAIT_FRAMES) {
+    while (state.layoutInfo.totalItemsCount <= index && tries < 60) {
         delay(16)
         tries++
     }
@@ -714,7 +707,7 @@ private suspend fun revealListItem(state: LazyListState, index: Int) {
     if (seen != null && seen.offset >= before.viewportStartOffset && seen.offset + seen.size <= before.viewportEndOffset) return
     state.scrollToItem(index)
     tries = 0
-    while (state.layoutInfo.visibleItemsInfo.none { it.index == index } && tries < REVEAL_WAIT_FRAMES / 5) {
+    while (state.layoutInfo.visibleItemsInfo.none { it.index == index } && tries < 10) {
         delay(16)
         tries++
     }
@@ -1765,13 +1758,20 @@ fun GalleryScreen(ui: GalleryUiState, onOpenEditor: (EditorRequest) -> Unit) {
     val clipsListState = rememberLazyListState()
     val footageGridState = rememberLazyGridState()
     val footageListState = rememberLazyListState()
+    // (4.0-N, owner 2026-12-01) Not when the Gallery first appears: its lists start at the top anyway, and a scroll waits for its grid or
+    // list to be drawn once, so that first jump to the top came after the scroll to the video you came back from (the grid stayed at the
+    // top). The list was spared only because the grid's scroll, asked first, never ended while the list was shown; so each on its own.
+    val clipsOrderSeen = remember { booleanArrayOf(false) }
     LaunchedEffect(ui.clipKeys, ui.hidden, ui.exportFilter, ui.checkOnly, ui.newOnly, ui.puzzleFilter, ui.sharedFilter, ui.cubeFilter, ui.placeFilter, ui.penaltyFilter, ui.fasterThan, ui.clipGroup) {
-        clipsGridState.scrollToItem(0)
-        clipsListState.scrollToItem(0)
+        if (!clipsOrderSeen[0]) { clipsOrderSeen[0] = true; return@LaunchedEffect }
+        launch { clipsGridState.scrollToItem(0) }
+        launch { clipsListState.scrollToItem(0) }
     }
+    val footageOrderSeen = remember { booleanArrayOf(false) }
     LaunchedEffect(ui.footageSort, ui.footageByMonth) {
-        footageGridState.scrollToItem(0)
-        footageListState.scrollToItem(0)
+        if (!footageOrderSeen[0]) { footageOrderSeen[0] = true; return@LaunchedEffect }
+        launch { footageGridState.scrollToItem(0) }
+        launch { footageListState.scrollToItem(0) }
     }
 
     // load (or reload) everything the phone remembers
