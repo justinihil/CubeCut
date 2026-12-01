@@ -59,6 +59,13 @@ private const val END_ROWS_CHECKED = 24
 private const val END_AGREE = 2
 
 /**
+ * (4.0-N, owner 2026-12-01: never a wrong time) The time must be read in more than this many times as many pictures as any other time
+ * read there that doesn't go with it. Wrong times in the owner's not-found videos: 41.520 10 to 47.520 7 (155054), 00.700 2 to 60.700 1
+ * (58.700), 13.00 2 to 3.003 1 (13.609). Right ones in the competition videos: 6.569 10 to 6.565 4 (lost with 3), 18.586 7 to 18.566 2.
+ */
+private const val END_CLEAR = 2
+
+/**
  * When fewer agree, this many frames on each side of a picture that read something are read too, this far apart: a display that was held
  * up for 0.3 s at the very end falls between the pictures above.
  */
@@ -180,6 +187,9 @@ fun findEndDisplay(pic: PicAt, durationSec: Double, isCancelled: () -> Boolean =
     notes.add("read at the end: " + votes.entries.joinToString(", ") { "${it.key} x${it.value}" }.ifEmpty { "nothing" })
     val (text, agreeing) = votedTime(votes) ?: return null
     if (agreeing < END_AGREE) return null
+    // (4.0-N) another time read too often against it: not sure which, so nothing (a wrong time isn't marked to check)
+    val against = votes.keys.filter { !goesWith(it, text) }.maxOfOrNull { x -> votes.entries.sumOf { (y, n) -> if (supports(y, x)) n else 0 } } ?: 0
+    if (agreeing <= END_CLEAR * against) { notes.add("not clear: $text against another time"); return null }
     val shown = firstSeen.filterKeys { supports(it, text) }.values.min()
     // (for the report: where the solve seems to have ended)
     val still = StillScene.of(durationSec, STILL_STEP) { u -> at(u)?.shrunk(STILL_SHRINK) }
@@ -197,6 +207,17 @@ private fun digitsOf(s: String) = s.replace(":", "")
 private fun supports(read: String, time: String): Boolean =
     read == time || (digitsOf(time).length > digitsOf(read).length && digitsOf(time).endsWith(digitsOf(read)))
 
+/**
+ * (4.0-N) [a] and [b] can be the same time read: one is the other's end ([supports]), or the same seconds with fewer decimals ("22.80" of
+ * "22.802": a grid that missed the last digit).
+ */
+private fun goesWith(a: String, b: String): Boolean {
+    if (supports(a, b) || supports(b, a)) return true
+    val (wa, da) = Pair(digitsOf(a.substringBefore('.')), a.substringAfter('.', ""))
+    val (wb, db) = Pair(digitsOf(b.substringBefore('.')), b.substringAfter('.', ""))
+    return wa == wb && (da.startsWith(db) || db.startsWith(da))
+}
+
 /** The time most pictures agree on, counting shorter reads of its end; on a tie the longer time. With how many pictures. */
 internal fun votedTime(votes: Map<String, Int>): Pair<String, Int>? =
     votes.keys.map { x -> Pair(x, votes.entries.sumOf { (y, n) -> if (supports(y, x)) n else 0 }) }
@@ -204,7 +225,11 @@ internal fun votedTime(votes: Map<String, Int>): Pair<String, Int>? =
 
 private class EndRead(val text: String, val height: Double, val box: Area)
 
-/** The times one picture shows. Where two reads overlap, only the one with taller digits is kept: the other read part of its digits. */
+/**
+ * The times one picture shows. Where two reads overlap and go together, only the one with taller digits is kept: the other read part of
+ * its digits. (4.0-N) Two that overlap and don't go together are both kept, for [END_CLEAR]: 155054 read 47.520 and 41.520 at the same
+ * place, the taller grid a little too high (the 7 lost its top bar), and only that wrong one was kept, in 10 pictures.
+ */
 private fun endReads(g: GrayPic): List<String> {
     val all = ArrayList<EndRead>()
     // (a patterned mat makes hundreds of rows of 1s; a display held up close is big)
@@ -217,7 +242,7 @@ private fun endReads(g: GrayPic): List<String> {
     }
     val kept = ArrayList<EndRead>()
     for (a in all.sortedByDescending { it.height }) {
-        if (kept.none { k -> k.text == a.text || (a.box.left < k.box.right && k.box.left < a.box.right && a.box.top < k.box.bottom && k.box.top < a.box.bottom) }) kept.add(a)
+        if (kept.none { k -> k.text == a.text || (goesWith(k.text, a.text) && a.box.left < k.box.right && k.box.left < a.box.right && a.box.top < k.box.bottom && k.box.top < a.box.bottom) }) kept.add(a)
     }
     return kept.map { it.text }
 }

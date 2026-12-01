@@ -69,6 +69,7 @@ The saved data is upgraded to database v13 on first start.
 - **Smaller app:** the image library OpenCV is no longer needed (the debug APK went from 66 to 40 MB). Find solves reads the same pictures as before.
 
 ### Fixed
+- **A time held up at the end could be read wrong** (a 47.520 read as 41.520, and not marked to check). When the pictures disagree on the time, none is taken now; add that solve by hand.
 - **Importing many videos at once** says so at once and counts them under the tabs ("Importing 160 videos: 37 of 160…"). Before, nothing showed for many seconds.
 - **Back from the editor in grid view**, the Sessions tab scrolls to the video and lights it up again (it stayed at the top; the list view worked). The same for the Clips tab's grid, back from a clip.
 - In list view, changing the order or a filter scrolls the list back to the top again, as the grid does.
