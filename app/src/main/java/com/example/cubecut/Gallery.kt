@@ -18,7 +18,9 @@ package com.example.cubecut
 
 import android.app.Activity
 import android.Manifest
+import android.content.ClipData
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.ContextWrapper
 import android.content.SharedPreferences
@@ -2309,6 +2311,15 @@ fun GalleryScreen(ui: GalleryUiState, onOpenEditor: (EditorRequest) -> Unit) {
                         clipSettingsFor = ClipSettingsAsk("Clip settings for ${clipsText(vids.size, "video")}", vids, emptyList())
                     }
                 }
+                // (4.0-N, owner 2026-12-01) TEMPORARY, debug builds only: share the ticked videos' files (to send the ones whose timer
+                // wasn't found to the PC). Remove before the release (roadmap 4.0-N).
+                if (BuildConfig.DEBUG) {
+                    val shareable = tickedVideos.filter { d.openable[it.id] == true }
+                    OutlinedButton(
+                        onClick = { message = shareVideos(context, shareable) },
+                        enabled = shareable.isNotEmpty(), modifier = Modifier.fillMaxWidth().padding(top = 6.dp)
+                    ) { Text("Share ${clipsText(shareable.size, "video")} (test builds)") }
+                }
                 Row(Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     // (4.0) like the viewer's Delete file: when it can't, a tap says why instead of nothing happening
                     DeleteOutlinedButton("Delete videos", canTrash, Modifier.weight(1f)) {
@@ -3824,6 +3835,28 @@ fun EffectLine(effect: Effect, text: String) {
 
 /** "1 exported clip", "5 exported clips" */
 private fun clipsText(n: Int, thing: String): String = if (n == 1) "1 $thing" else "$n ${thing}s"
+
+/**
+ * (4.0-N, owner 2026-12-01) TEMPORARY, debug builds only: opens Android's share window (Quick Share, Drive…) with the files of [videos],
+ * so the owner can send many videos to the PC without looking for their names one by one. Each video's link is the one kept since
+ * its import, and the receiving app may read it. "" when the window opened, else why not, for the notice under the tabs.
+ */
+private fun shareVideos(context: Context, videos: List<Footage>): String {
+    val uris = ArrayList(videos.map { Uri.parse(it.uri) })
+    if (uris.isEmpty()) return "None of these videos can be opened."
+    val send = if (uris.size == 1) Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_STREAM, uris[0])
+    else Intent(Intent.ACTION_SEND_MULTIPLE).putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+    send.type = "video/*"
+    // (the receiving app may read every one of them: the grant covers the links in the clip data)
+    send.clipData = ClipData.newRawUri(null, uris[0]).apply { for (u in uris.drop(1)) addItem(ClipData.Item(u)) }
+    send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    return try {
+        context.startActivity(Intent.createChooser(send, "Share ${clipsText(uris.size, "video")}"))
+        ""
+    } catch (e: Exception) {
+        "Couldn't share: ${e.message}"
+    }
+}
 
 /**
  * One button of the action row in a clip's details: an icon above a short label. Greyed out when [enabled] is false, so the row always
