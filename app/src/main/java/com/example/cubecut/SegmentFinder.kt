@@ -41,11 +41,15 @@ private const val SEGMENT_PLACES_SOFT = 20
 private const val SEGMENT_GAP = 1.5
 
 /**
- * (4.0-S2, step D) When no row was worth checking in this many places, there is no seven-segment display to find: the search stops.
- * About twice the latest first row of a real display in the reference videos (place 10: a small QiYi on the desk of 4x4_02; the QiYi
- * videos and digital 4 at place 1 to 3). A video without any timer showed none in all of its 36 to 88 places.
+ * (4.0-N, owner 2026-12-01) When this many places showed no sign of a timer, the search stops. A sign is a grid that rose with the clock
+ * in [SIGN_PICTURES] pictures, or a time read with every digit sure ([heldSegmentRow]). It replaces step D of 4.0-S2 (stop after 20
+ * places without a row worth checking), which a busy mat never set off: its rows are worth checking but never rise.
+ * The owner's batch of 163 videos (phone search log, 2026-12-01): every seven-segment timer found showed a sign by place 3, mostly a time
+ * read; of the 47 videos it didn't find, 2 ever showed one. Stopping at place 10 saved about 5500 of the 11700 s spent on videos whose
+ * timer wasn't found, and lost none. PC: the QiYi videos (found at places 3, 19 and 34) and digital 4 (by its final times) by place 3.
  */
-private const val SEGMENT_EARLY_PLACES = 20
+private const val SEGMENT_SIGN_PLACES = 10
+private const val SIGN_PICTURES = 2
 private const val SOFT = 1.3
 
 /** A run is this many pictures, this far apart, all rising with the clock. */
@@ -212,9 +216,10 @@ fun findSegments(
     val held = ArrayList<Pair<Sighting, SegmentGrid>>()
     val sharp = spreadPlaces(durationSec, SEGMENT_PLACES)
     val all = sharp.map { Pair(it, false) } + sharp.take(SEGMENT_PLACES_SOFT).map { Pair(it, true) }
+    var sign = false
     for ((t, soft) in all) {
-        if (firstChecked < 0 && places >= SEGMENT_EARLY_PLACES) {
-            log?.line("event", "stage" to "segstop", "n" to places, "why" to "no row worth checking")
+        if (!sign && places >= SEGMENT_SIGN_PLACES) {
+            log?.line("event", "stage" to "segstop", "n" to places, "why" to if (firstChecked < 0) "no row worth checking" else "no sign of a timer")
             break
         }
         places++
@@ -252,6 +257,7 @@ fun findSegments(
             return SegmentResult(FoundSegments(better, t, shown, fit), places, checked, rowsNanos / 1e9, checkNanos / 1e9, (System.nanoTime() - fitStart) / 1e9, firstChecked = firstChecked)
         }
         checkNanos += System.nanoTime() - checkStart
+        if (depth[0] >= SIGN_PICTURES || held.size > heldBefore) sign = true
         logPlace()
     }
     return SegmentResult(null, places, checked, rowsNanos / 1e9, checkNanos / 1e9, 0.0, held, firstChecked)

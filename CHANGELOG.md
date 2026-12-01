@@ -55,6 +55,7 @@ The saved data is upgraded to database v13 on first start.
 - **Copy report** in the progress panel (tap the bar above the tabs): for every video, how long it waited, got ready, found the timer (and the seven-segment part of it), scanned, closed the video and saved, anything in none of those, how warm the phone was, and where the time went; its first line names the build. To paste into a message.
 - While a video looks for its timer, its bar moves through the whole search, also when there is no timer to find (it stayed at a few percent).
 - **A video without a timer gives up much sooner:** Find solves looks at about a third as many places (still twice what the hardest test video needed), and stops looking for a QiYi-like display when nothing in the picture could be one.
+- **A video whose timer can't be read gives up about twice as soon:** the QiYi-like search stops after 10 places when nothing there ran with the clock or read as a time. In a batch of 163 videos that saved about half the time spent on *Timer not found* videos, and every timer found before was still found.
 - **Looking for a QiYi-like timer is several times faster**, above all on busy pictures (a patterned mat) and in short videos.
 - **Finding any timer reads less of the picture:** after the first picture of a place, only the part around its numbers.
 - **Find solves goes on with the screen off:** the phone no longer falls asleep in the middle of a batch.
