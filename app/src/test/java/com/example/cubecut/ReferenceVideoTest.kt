@@ -79,13 +79,15 @@ class ReferenceVideoTest {
     fun readsTimersShownAtTheEnd() {
         val wanted = System.getenv("CUBECUT_REF_END").orEmpty()
         assumeTrue("set CUBECUT_REF_END=1 to run", wanted.isNotEmpty())
-        val keys = File(dir, "competition/keys.txt").readLines().filter { it.isNotBlank() && !it.startsWith("#") }
-            .map { it.trim().split(Regex("\\s+")) }.associate { it[0] to Pair(it[1], it[2].toDouble()) }
+        // (4.0-N) CUBECUT_REF_END_DIR: another folder with its own keys.txt (`notfound`: the owner's not-found videos); "-" = end not keyed
+        val folder = System.getenv("CUBECUT_REF_END_DIR") ?: "competition"
+        val keys = File(dir, "$folder/keys.txt").readLines().filter { it.isNotBlank() && !it.startsWith("#") }
+            .map { it.trim().split(Regex("\\s+")) }.associate { it[0] to Pair(it[1], it[2].toDoubleOrNull() ?: Double.NaN) }
         val problems = ArrayList<String>()
         var right = 0
         for ((name, key) in keys.toSortedMap()) {
             if (wanted != "1" && wanted !in name) continue
-            val video = FfmpegVideo(File(dir, "competition/$name.mp4"))
+            val video = FfmpegVideo(File(dir, "$folder/$name.mp4"))
             val started = System.nanoTime()
             val notes = ArrayList<String>()
             val end = findEndDisplay({ t -> video.at(t) }, video.duration, notes = notes)
@@ -112,6 +114,89 @@ class ReferenceVideoTest {
             }
         }
         assertTrue(problems.joinToString("\n"), problems.isEmpty())
+    }
+
+    /**
+     * (4.0-N) What the end reader sees, picture by picture, in the last 3 s of the videos CUBECUT_END_SEES names (parts of names, with
+     * commas) in the folder CUBECUT_END_SEES_DIR (default `notfound`): its rows, and for each row it would read, what the grid read there.
+     * For finding out why a display held up close isn't read.
+     */
+    @Test
+    fun showsWhatTheEndReaderSees() {
+        val wanted = System.getenv("CUBECUT_END_SEES").orEmpty()
+        assumeTrue("set CUBECUT_END_SEES to run", wanted.isNotEmpty())
+        val folder = File(dir, System.getenv("CUBECUT_END_SEES_DIR") ?: "notfound")
+        val parts = wanted.split(',').map { it.trim() }.filter { it.isNotEmpty() }
+        for (f in folder.listFiles { f -> f.name.endsWith(".mp4") && parts.any { it in f.name } }.orEmpty().sortedBy { it.name }) {
+            val video = FfmpegVideo(f)
+            val notes = ArrayList<String>()
+            val end = findEndDisplay({ video.at(it) }, video.duration, notes = notes)
+            println("SEES ${f.name}: ${end?.text ?: "nothing"}; ${notes.joinToString("; ")}")
+            // (CUBECUT_END_SEES_SHRINKS="2,3,4": each picture that many times smaller, in turn; a short line each but for the first)
+            val shrinks = (System.getenv("CUBECUT_END_SEES_SHRINKS") ?: "2").split(',').mapNotNull { it.trim().toIntOrNull() }
+            var t = maxOf(0.0, video.duration - 3.0)
+            while (t < video.duration - 1e-6) {
+                val full = video.at(t) ?: break
+                for (s in shrinks.drop(1)) {
+                    val p = full.shrunk(s)
+                    val reads = segmentRows(p).filter { it.score >= 0.72 && it.height >= 0.04 * p.w && !it.text.all { c -> c == '1' } }.take(24)
+                        .mapNotNull { r -> SegmentGrid.through(r)?.widenedIn(p)?.let { heldSegmentRow(it, p) }?.let { (row, here) -> "${row.text} h${here.height.toInt()} gap%.2f".format(Locale.ROOT, here.gap / here.pitch) } }
+                    println("  t=%.2f shrink %d: %s".format(Locale.ROOT, t, s, reads.distinct()))
+                }
+                val g = full.shrunk(shrinks.firstOrNull() ?: 2)
+                val rows = segmentRows(g)
+                val worth = rows.filter { it.score >= 0.72 }
+                println(
+                    "  t=%.2f %dx%d: %d rows, %d worth reading, %d of them tall enough; best %s".format(
+                        Locale.ROOT, t, g.w, g.h, rows.size, worth.size, worth.count { it.height >= 0.04 * g.w },
+                        rows.sortedByDescending { it.height }.take(4).joinToString(" | ") { "'${it.text}' %.2f h%.0f".format(Locale.ROOT, it.score, it.height) }
+                    )
+                )
+                for (row in worth.filter { it.height >= 0.04 * g.w }.take(6)) {
+                    val grid = SegmentGrid.through(row)?.widenedIn(g)
+                    if (grid == null) { println("    '${row.text}' h${row.height.toInt()}: no grid"); continue }
+                    val (here, fit) = grid.located(g, 3)
+                    val text = segmentText(here.read(g), here.decimals)
+                    println("    '${row.text}' h${row.height.toInt()}: fit %.2f, reads '%s', %d decimals, gap/pitch %.2f, held %s".format(
+                        Locale.ROOT, fit, text, here.decimals, here.gap / here.pitch, heldSegmentRow(grid, g)?.first?.text))
+                }
+                t += 0.25
+            }
+            video.close()
+        }
+    }
+
+    /**
+     * (4.0-N) The dark masks the seven-segment rows are found in, after closing, for one picture: CUBECUT_END_MASK="name@second@x,y,w,h"
+     * (a video in `notfound`, the second, the part of the half-size picture to keep). Written as .pgm files to `work/nf/mask`.
+     */
+    @Test
+    fun writesTheEndMasks() {
+        val spec = System.getenv("CUBECUT_END_MASK").orEmpty()
+        assumeTrue("set CUBECUT_END_MASK to run", spec.isNotEmpty())
+        val (name, sec, box) = spec.split('@')
+        val (bx, by, bw, bh) = box.split(',').map { it.toInt() }
+        val video = FfmpegVideo(File(dir, "notfound/$name.mp4"))
+        val g = video.at(sec.toDouble())!!.shrunk(2)
+        val out = File(dir, "work/nf/mask").apply { mkdirs() }
+        fun write(file: File, on: (Int, Int) -> Int) {
+            file.outputStream().use { o ->
+                o.write("P5\n$bw $bh\n255\n".toByteArray())
+                for (y in by until by + bh) for (x in bx until bx + bw) o.write(on(x, y))
+            }
+        }
+        write(File(out, "picture.pgm")) { x, y -> g.d[y * g.w + x].toInt() and 255 }
+        for (block in intArrayOf(9, 15, 31, 61)) {
+            val dark = darkerAndLighter(g, block).first
+            for (k in doubleArrayOf(0.1, 0.2, 0.33, 0.47).map { maxOf(3, (block * it).toInt() or 1) }.distinct()) {
+                val on = dark.closed(k).toBooleans()
+                write(File(out, "b${block}_k$k.pgm")) { x, y -> if (on[y * g.w + x]) 0 else 255 }
+                // (the blobs in the box that could be digits or parts of them)
+                val blobs = Blobs(on, g.w, g.h).list.filter { it.x1 >= bx && it.x0 < bx + bw && it.y1 >= by && it.y0 < by + bh && it.h in 12..200 }
+                println("MASK b$block k$k: " + blobs.sortedBy { it.x0 }.joinToString(" ") { "[${it.x0 - bx},${it.y0 - by} ${it.w}x${it.h} a${it.area}]" })
+            }
+        }
+        video.close()
     }
 
     @Test
