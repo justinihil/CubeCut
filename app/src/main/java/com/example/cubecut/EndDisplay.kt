@@ -162,15 +162,21 @@ fun fitsOneSolve(end: EndDisplay, durationSec: Double): Boolean {
 /**
  * A timer held up to the camera at the end of the video, or null. [pic] gives the pictures. Throws [ScanCancelled] when [isCancelled]
  * says so. Costs 20 small pictures when the camera didn't move at the end, 8 pictures read more when it did, and when something is read
- * in the last second, 16 more and 60 small ones for the report. [notes] gets what was read, for the report.
+ * in the last second, 16 more and 60 small ones for the report. [notes] gets what was read, for the report. (4.0-N) [onMoved] is told
+ * whether the camera moved at the end (not told for a video too short to say): the search for solid digits gives up sooner then.
  */
-fun findEndDisplay(pic: PicAt, durationSec: Double, isCancelled: () -> Boolean = { false }, notes: MutableList<String> = ArrayList()): EndDisplay? {
+fun findEndDisplay(
+    pic: PicAt, durationSec: Double, isCancelled: () -> Boolean = { false }, notes: MutableList<String> = ArrayList(),
+    onMoved: (Boolean) -> Unit = {}
+): EndDisplay? {
     fun at(t: Double): GrayPic? {
         if (isCancelled()) throw ScanCancelled()
         return pic.at(t)
     }
     val quick = StillScene.of(durationSec, MOVED_STEP) { t -> at(t)?.shrunk(STILL_SHRINK) } ?: return null
-    if (!quick.movedAtTheEnd()) { notes.add("the camera didn't move at the end"); return null }
+    val moved = quick.movedAtTheEnd()
+    onMoved(moved)
+    if (!moved) { notes.add("the camera didn't move at the end"); return null }
 
     val votes = LinkedHashMap<String, Int>()
     val firstSeen = HashMap<String, Double>()

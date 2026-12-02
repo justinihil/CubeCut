@@ -154,14 +154,15 @@ fun analyzeByItself(
         }
         // (4.0-L, owner 2026-11-29) first: a timer held up to the camera at the end, taken when the video is about one solve long (a
         // competition video): the usual search took 1 to 5 minutes on a phone on a patterned mat, and found nothing
+        var movedAtTheEnd = false
         val endFirst = if (near == null) {
             val endStart = System.nanoTime()
             val endNotes = ArrayList<String>()
-            findEndDisplay(pic, durationSec, isCancelled, endNotes).also { end ->
+            findEndDisplay(pic, durationSec, isCancelled, endNotes) { movedAtTheEnd = it }.also { end ->
                 timing.endSec = (System.nanoTime() - endStart) / 1e9
                 log?.line(
                     "end", "took" to timing.endSec, "result" to (end?.text ?: "none"), "taken" to (end != null && fitsOneSolve(end, durationSec)),
-                    "note" to endNotes.joinToString("; ")
+                    "moved" to movedAtTheEnd, "note" to endNotes.joinToString("; ")
                 )
             }
         } else null
@@ -207,7 +208,10 @@ fun analyzeByItself(
         }
         // (a number the user chose is a solid one)
         val found = if (segments != null) null
-        else findTimer(pic, durationSec, fonts, near, { solidLooked = it; looking() }, isCancelled, if (near == null) otherKind else null, hinted as? TimerHint.Solid, log)
+        else findTimer(
+            pic, durationSec, fonts, near, { solidLooked = it; looking() }, isCancelled, if (near == null) otherKind else null, hinted as? TimerHint.Solid, log,
+            giveUpEarly = movedAtTheEnd
+        )
         if (found?.fromHint == true) fromHint = true
         part().let { (sec, pics) -> timing.findSec = sec; timing.findPictures = pics }
         segments?.let { s ->

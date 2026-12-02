@@ -66,6 +66,20 @@ private const val EARLY_PLACES = 40
 private const val EARLY_PLACES_FULL_SIZE = 16
 
 /**
+ * (4.0-N, owner 2026-12-02) In a video whose camera moved at the end (a competition video: the phone picked up), when this many places at
+ * half size showed no running number, the search for solid digits stops and the search at full size is skipped; the final times seen so
+ * far still go to the search for a timer that hides its running time. Not when the user chose a number. The owner's batch of 163 videos
+ * (phone search log, 2026-12-01): the timer found by this search showed a running number at place 3; none of the 52 videos whose timer
+ * wasn't found ever showed one in it (47 of them moved at the end), and the full size found nothing in any video. Saves about 2650 of the
+ * 6150 s spent on those 52 videos. PC: the reference videos' first running number at place 1 to 9 (cstimer_old_01: 9), so 10 would leave
+ * too little room. Only when the camera moved: a timer that hides its running time is found by the final times read at every place, also
+ * at full size (csTimer digital 1 and whole seconds were lost when every video stopped at 15, and also with all 40 but no full size), and
+ * its videos (csTimer, flowtimer on a desk) kept still at the end; the not-found ones look the same early on (34 of 52 showed final times
+ * at one place, the Stackmat on the mat).
+ */
+private const val SOLID_SIGN_PLACES = 15
+
+/**
  * (4.0) Places looked at around the timer of the video before (TimerHint) before the usual search: a video of one solve needs about 12
  * to see three runs, and each one is a few reads of a small area instead of four searches of the whole picture.
  */
@@ -274,8 +288,8 @@ private fun rises(a: TimeRow, b: TimeRow, dt: Double): Boolean {
  */
 fun findTimer(
     pic: PicAt, durationSec: Double, fonts: DigitShapes, near: Area? = null, onProgress: (Int) -> Unit = {}, isCancelled: () -> Boolean = { false },
-    otherKind: (() -> Boolean)? = null, hint: TimerHint.Solid? = null, log: SearchLog? = null
-): FinderResult = TimerSearch(pic, durationSec, fonts, near, onProgress, isCancelled, otherKind, hint, log).run()
+    otherKind: (() -> Boolean)? = null, hint: TimerHint.Solid? = null, log: SearchLog? = null, giveUpEarly: Boolean = false
+): FinderResult = TimerSearch(pic, durationSec, fonts, near, onProgress, isCancelled, otherKind, hint, log, giveUpEarly).run()
 
 /** The places of one search, in the order they are looked at: spread over the video, halving the gaps, on the half second. */
 private fun searchOrder(duration: Double, most: Int): List<Double> {
@@ -301,7 +315,7 @@ fun solidPlaceBudget(durationSec: Double, hinted: Boolean): Int {
 private class TimerSearch(
     private val pic: PicAt, private val duration: Double, private val fonts: DigitShapes, private val near: Area?,
     private val onProgress: (Int) -> Unit, private val isCancelled: () -> Boolean, private val otherKind: (() -> Boolean)?,
-    private val hint: TimerHint.Solid?, private val log: SearchLog?
+    private val hint: TimerHint.Solid?, private val log: SearchLog?, private val giveUpEarly: Boolean
 ) {
     // (4.0-N) for the log, about the place looked at last: the numbers in its first picture, in how many of its pictures there were
     // numbers, the longest chain of them rising with the clock, and which search it was
@@ -326,6 +340,7 @@ private class TimerSearch(
     private var frameH = 0
     private var searchShrink = SEARCH_SHRINK
     private val sightings = ArrayList<Sighting>()       // every number seen, for a timer that doesn't show its running time
+    private var gaveUp = false                          // (4.0-N) SOLID_SIGN_PLACES without a running number: no more searching
 
     private fun frame(t: Double): GrayPic? {
         if (isCancelled()) throw ScanCancelled()
@@ -549,7 +564,7 @@ private class TimerSearch(
     private fun logPlace(n: Int, t: Double, depth: Int, runs: Int, hits: Int) {
         log?.line(
             "place", "stage" to stage, "n" to n, "t" to t, "rows" to placeRows.size, "depth" to depth, "chain" to placeChain,
-            "runs" to runs, "hits" to hits, "top" to logRows(placeRows)
+            "runs" to runs, "hits" to hits, "seen" to sightings.size, "top" to logRows(placeRows)
         )
     }
 
@@ -567,14 +582,21 @@ private class TimerSearch(
 
     /**
      * Goes on with [s] until enough runs of the same number are seen, or [upTo] places were looked at. The biggest running number is the
-     * timer.
+     * timer. (4.0-N) Stops for good after [SOLID_SIGN_PLACES] at half size without a running number: then every later search is empty.
      */
     private fun search(s: Search, upTo: Int = Int.MAX_VALUE): List<Run> {
+        if (gaveUp) return emptyList()
         searchShrink = s.shrink
         stage = if (s.shrink == 1) "full" else "half"
         val hits = s.runs
         if (s.shrink == 1) notes.add("At full size:")
         while (s.next < min(upTo, s.order.size)) {
+            if (giveUpEarly && near == null && s.shrink != 1 && hits.isEmpty() && s.places >= SOLID_SIGN_PLACES) {
+                gaveUp = true
+                log?.line("event", "stage" to "solidstop", "n" to s.places, "why" to "no running number", "seen" to sightings.size)
+                notes.add("Search: ${s.places} places without a running number: stopped, also at full size.")
+                return emptyList()
+            }
             val t = s.order[s.next++]
             if (t + (RUN_PICTURES - 1) * RUN_STEP + 0.5 > duration) continue
             places = ++s.places
@@ -603,6 +625,11 @@ private class TimerSearch(
             }
         }
         notes.add("Search: ${s.places} places, ${hits.size} runs: no timer. " + hits.take(5).map { h -> h.map { it.row.text } })
+        // (a short video has fewer places at half size: having looked at all of them is enough)
+        if (giveUpEarly && near == null && s.shrink != 1 && hits.isEmpty() && s.next >= s.order.size) {
+            gaveUp = true
+            log?.line("event", "stage" to "solidstop", "n" to s.places, "why" to "no running number at half size", "seen" to sightings.size)
+        }
         return emptyList()
     }
 

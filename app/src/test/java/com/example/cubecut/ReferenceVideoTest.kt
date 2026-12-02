@@ -621,9 +621,10 @@ class ReferenceVideoTest {
             val log = SearchLog({ pictures }) { System.nanoTime() - video.nanos }
             log.line("start", "hint" to "none", "near" to false, "ready" to 0.0)
             val endNotes = ArrayList<String>()
-            val end = findEndDisplay(pic, video.duration, notes = endNotes)
+            var moved = false
+            val end = findEndDisplay(pic, video.duration, notes = endNotes) { moved = it }
             val endFits = end != null && fitsOneSolve(end, video.duration)
-            log.line("end", "took" to log.work(), "result" to (end?.text ?: "none"), "taken" to endFits, "note" to endNotes.joinToString("; "))
+            log.line("end", "took" to log.work(), "result" to (end?.text ?: "none"), "taken" to endFits, "moved" to moved, "note" to endNotes.joinToString("; "))
             val kind = if (endFits) {
                 log.line("found", "stage" to "end", "first" to true)
                 "shown at the end"
@@ -635,7 +636,7 @@ class ReferenceVideoTest {
                     segments = r.found
                     segmentTimes = r.held
                     segments != null
-                }, log = log)
+                }, log = log, giveUpEarly = moved)
                 val timer = found.timer
                 when {
                     segments != null -> "seven segments"
