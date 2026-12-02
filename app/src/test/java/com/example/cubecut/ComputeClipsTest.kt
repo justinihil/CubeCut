@@ -207,6 +207,9 @@ class ComputeClipsTest {
         // with the scramble the only clip starts at 0:00 anyway; another note changes nothing
         assertEquals(0.0, computeClips(listOf(cut(30.0, "8.332", note = END_NOTE)), 2.5, 2.5, 40.0).single().startSec, 1e-9)
         assertEquals(30.0 - 8.332 - 2.5, computeClips(listOf(cut(30.0, "8.332", note = "check it", scramble = false)), 2.5, 2.5, 40.0).single().startSec, 1e-9)
+        // (4.0-N) also when another time was read there too
+        val unsure = computeClips(listOf(cut(30.0, "8.332", note = END_UNSURE_NOTE, scramble = false)), 2.5, 2.5, 40.0).single()
+        assertEquals(30.0 - 8.332 - 2.5 - END_EXTRA_BEFORE, unsure.startSec, 1e-9)
     }
 
     /** (Owner, 2026-11-29) A solve read at the end isn't flagged to check; another note still is. */
@@ -214,5 +217,7 @@ class ComputeClipsTest {
     fun aSolveReadAtTheEndIsNotToCheck() {
         assertEquals(false, cut(30.0, "8.332", note = END_NOTE).noteNeedsCheck())
         assertEquals(true, cut(30.0, "8.332", note = "check it").noteNeedsCheck())
+        // (4.0-N, owner 2026-12-02) unless another time was read there too
+        assertEquals(true, cut(30.0, "8.332", note = END_UNSURE_NOTE).noteNeedsCheck())
     }
 }

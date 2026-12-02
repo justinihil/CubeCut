@@ -72,7 +72,7 @@ class ReferenceVideoTest {
 
     /**
      * (4.0-L) A timer held up to the camera at the end (competition videos in `competition/`, their keys in `competition/keys.txt`): the time
-     * read, never a wrong one, and how far the end of the solve is from where hands went to the timer. CUBECUT_REF_END=1 (or a part of the
+     * read, never a wrong one unless it is marked to check (4.0-N: another time was read too), and how far the end of the solve is from where hands went to the timer. CUBECUT_REF_END=1 (or a part of the
      * names). With CUBECUT_REF_END_OTHERS=1 also every other video (the reference videos, the not-found ones): it must find nothing there.
      */
     @Test
@@ -85,6 +85,7 @@ class ReferenceVideoTest {
             .map { it.trim().split(Regex("\\s+")) }.associate { it[0] to Pair(it[1], it[2].toDoubleOrNull() ?: Double.NaN) }
         val problems = ArrayList<String>()
         var right = 0
+        var wrongToCheck = 0
         for ((name, key) in keys.toSortedMap()) {
             if (wanted != "1" && wanted !in name) continue
             val video = FfmpegVideo(File(dir, "$folder/$name.mp4"))
@@ -93,14 +94,17 @@ class ReferenceVideoTest {
             val end = findEndDisplay({ t -> video.at(t) }, video.duration, notes = notes)
             val sec = (System.nanoTime() - started - video.nanos) / 1e9
             val line = if (end == null) "$name: NOT READ (key ${key.first})" else {
-                if (parseTimeSeconds(end.text) != parseTimeSeconds(key.first)) problems.add("$name: read ${end.text}, key ${key.first}") else right++
+                val toCheck = if (end.others.isEmpty()) "" else " TO CHECK (also read ${end.others.joinToString(", ")})"
+                if (parseTimeSeconds(end.text) == parseTimeSeconds(key.first)) right++
+                else if (end.others.isNotEmpty()) wrongToCheck++
+                else problems.add("$name: read ${end.text}, key ${key.first}")
                 // (the cut is where the time was shown: how long after the solve ended; and where the report says the solve ended)
-                "$name: ${end.text} (key ${key.first}) in ${end.agreeing} of ${end.pictures} pictures, shown at %.2f = %.2f s after the solve (key %.2f); report: ended %s"
+                "$name: ${end.text}$toCheck (key ${key.first}) in ${end.agreeing} of ${end.pictures} pictures, shown at %.2f = %.2f s after the solve (key %.2f); report: ended %s"
                     .format(Locale.ROOT, end.shownSec, end.shownSec - key.second, key.second, end.solveEndSec?.let { "%.2f (%+.2f s)".format(Locale.ROOT, it, it - key.second) } ?: "not found")
             }
             println("END $line; ${"%.1f".format(Locale.ROOT, sec)} s without getting pictures; ${notes.joinToString("; ")}")
         }
-        println("END right $right of ${keys.count { wanted == "1" || wanted in it.key }}")
+        println("END right $right of ${keys.count { wanted == "1" || wanted in it.key }}, wrong but marked to check $wrongToCheck")
         if (System.getenv("CUBECUT_REF_END_OTHERS") == "1") {
             // (a copy of a competition video, "slow not found.mp4", is one of them)
             val sizes = File(dir, "competition").listFiles().orEmpty().map { it.length() }.toSet()

@@ -59,9 +59,11 @@ private const val END_ROWS_CHECKED = 24
 private const val END_AGREE = 2
 
 /**
- * (4.0-N, owner 2026-12-01: never a wrong time) The time must be read in more than this many times as many pictures as any other time
- * read there that doesn't go with it. Wrong times in the owner's not-found videos: 41.520 10 to 47.520 7 (155054), 00.700 2 to 60.700 1
- * (58.700), 13.00 2 to 3.003 1 (13.609). Right ones in the competition videos: 6.569 10 to 6.565 4 (lost with 3), 18.586 7 to 18.566 2.
+ * (4.0-N) The time is sure when it is read in more than this many times as many pictures as any other time read there that doesn't go
+ * with it. Right ones in the competition videos: 6.569 10 to 6.565 4 (lost with 3), 18.586 7 to 18.566 2. When it isn't sure (owner,
+ * 2026-12-02: take one and mark it to check), the longest of those times is taken: a time too short starts the clip after the solve
+ * began, one too long only adds a little before it. The owner's not-found videos: 41.520 10 to 47.520 7 (155054, right: 47.520), 00.700 2
+ * to 8.700, 58.70 and 60.700 1 (150552, right: 58.700; 60.700 can't be shown), 13.00 2 to 3.003 1 (143409, right: 13.609).
  */
 private const val END_CLEAR = 2
 
@@ -126,6 +128,15 @@ private const val ONE_SOLVE_MORE = 60.0
 const val END_NOTE = "time read when shown at the end - check the clip holds the whole solve"
 
 /**
+ * (4.0-N, owner 2026-12-02) The note on a time read at the end when another time was read there too ([END_CLEAR]): the longest was
+ * taken. It flags the solve to check, and gets [END_EXTRA_BEFORE] like [END_NOTE]. Stored with the cut: never change it.
+ */
+const val END_UNSURE_NOTE = "another time was read at the end too; the longest was taken - check it"
+
+/** Was this solve's time read from a timer held up at the end ([END_NOTE] or [END_UNSURE_NOTE])? Its clip starts earlier. */
+fun isReadAtTheEnd(note: String): Boolean = note == END_NOTE || note == END_UNSURE_NOTE
+
+/**
  * (owner, 2026-11-29) A clip of such a solve starts this much earlier than its padding says: its cut is where the time was shown, about
  * this long after the solve ended (12 competition videos: 2.9 to 7.0 s, 4.0 on average; assumed: you show it as soon as you can). With
  * the scramble a one-solve clip starts at 0:00 anyway.
@@ -135,8 +146,12 @@ const val END_EXTRA_BEFORE = 4.0
 /**
  * The time a timer shows at the end of a video ([text], e.g. "8.332" or "1:03.821"), read in [agreeing] of [pictures] pictures, first at
  * [shownSec] (the cut). For the report: [solveEndSec], where the solve seems to have ended; null when no still picture was found.
+ * (4.0-N) [others]: other times read there too often to be sure of [text] (it is the longest); empty when it is sure.
  */
-class EndDisplay(val text: String, val shownSec: Double, val agreeing: Int, val pictures: Int, val solveEndSec: Double?)
+class EndDisplay(
+    val text: String, val shownSec: Double, val agreeing: Int, val pictures: Int, val solveEndSec: Double?,
+    val others: List<String> = emptyList()
+)
 
 /** Is a video of [durationSec] seconds about one solve long, for the time [end] shows? Then that display goes before the usual search. */
 fun fitsOneSolve(end: EndDisplay, durationSec: Double): Boolean {
@@ -185,16 +200,35 @@ fun findEndDisplay(pic: PicAt, durationSec: Double, isCancelled: () -> Boolean =
         }
     }
     notes.add("read at the end: " + votes.entries.joinToString(", ") { "${it.key} x${it.value}" }.ifEmpty { "nothing" })
-    val (text, agreeing) = votedTime(votes) ?: return null
-    if (agreeing < END_AGREE) return null
-    // (4.0-N) another time read too often against it: not sure which, so nothing (a wrong time isn't marked to check)
-    val against = votes.keys.filter { !goesWith(it, text) }.maxOfOrNull { x -> votes.entries.sumOf { (y, n) -> if (supports(y, x)) n else 0 } } ?: 0
-    if (agreeing <= END_CLEAR * against) { notes.add("not clear: $text against another time"); return null }
-    val shown = firstSeen.filterKeys { supports(it, text) }.values.min()
+    val pick = pickEndTime(votes) ?: return null
+    if (pick.others.isNotEmpty()) notes.add("not clear: ${pick.others.joinToString(", ")} read too; took the longest, ${pick.text}")
+    val shown = firstSeen.filterKeys { supports(it, pick.text) }.values.min()
     // (for the report: where the solve seems to have ended)
     val still = StillScene.of(durationSec, STILL_STEP) { u -> at(u)?.shrunk(STILL_SHRINK) }
-    return EndDisplay(text, shown, agreeing, pictures, still?.endBefore(shown))
+    return EndDisplay(pick.text, shown, pick.agreeing, pictures, still?.endBefore(shown), pick.others)
 }
+
+/** The time taken from the pictures' reads: [text], read in [agreeing] pictures; [others]: the times read too often to be sure of it. */
+internal class EndPick(val text: String, val agreeing: Int, val others: List<String>)
+
+/**
+ * The time to take from [votes] (each time read, in how many pictures), or null. The time most pictures agree on ([votedTime]) must be
+ * read in [END_AGREE] pictures. It is sure when no other time comes close ([END_CLEAR]); else (4.0-N, owner 2026-12-02) the longest of
+ * them is taken and they are named. Times a timer can't show (60 seconds or more without minutes: 60.700 for 58.700) aren't counted.
+ */
+internal fun pickEndTime(votes: Map<String, Int>): EndPick? {
+    val shown = votes.filterKeys { canBeShown(it) }
+    fun support(x: String) = shown.entries.sumOf { (y, n) -> if (supports(y, x)) n else 0 }
+    val (voted, agreeing) = votedTime(shown) ?: return null
+    if (agreeing < END_AGREE) return null
+    val rivals = shown.keys.filter { !goesWith(it, voted) && support(it) * END_CLEAR >= agreeing }
+    if (rivals.isEmpty()) return EndPick(voted, agreeing, emptyList())
+    val longest = (rivals + voted).maxWith(compareBy<String> { parseTimeSeconds(it) ?: 0.0 }.thenBy { support(it) }.thenBy { it.length })
+    return EndPick(longest, support(longest), (rivals + voted).filter { !goesWith(it, longest) })
+}
+
+/** Can a timer show [time]? Its seconds (after any minutes) are below 60. */
+private fun canBeShown(time: String): Boolean = (time.substringAfter(':').substringBefore('.').toIntOrNull() ?: 0) < 60
 
 // ---------------------------------------------------------------------------------------
 // reading the display

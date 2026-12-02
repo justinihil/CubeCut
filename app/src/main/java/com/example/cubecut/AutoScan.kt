@@ -167,10 +167,12 @@ fun analyzeByItself(
         } else null
         fun endResult(end: EndDisplay): AutoScanResult {
             timing.timer = "shown at the end, after the solve: ${end.text}, read in ${end.agreeing} of ${end.pictures} pictures" +
+                    (if (end.others.isEmpty()) "" else " (also read: ${end.others.joinToString(", ")}; the longest taken, to check)") +
                     (end.solveEndSec?.let { "; the solve seems to have ended ${"%.1f".format(end.shownSec - it)} s before it was shown" } ?: "")
             // (the cut is where the time was shown; all of it readable: the display is only meant to be seen at the end, so "keep it in
             // view" would be wrong advice)
-            return AutoScanResult(ScanResult(listOf(FoundSolve(end.shownSec, end.text, END_NOTE, true)), 1.0), null, emptyList(), atTheEnd = true)
+            val note = if (end.others.isEmpty()) END_NOTE else END_UNSURE_NOTE
+            return AutoScanResult(ScanResult(listOf(FoundSolve(end.shownSec, end.text, note, true)), 1.0), null, emptyList(), atTheEnd = true)
         }
         if (endFirst != null && fitsOneSolve(endFirst, durationSec)) {
             log?.line("found", "stage" to "end", "first" to true)

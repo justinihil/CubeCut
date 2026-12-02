@@ -2325,7 +2325,7 @@ fun EditorScreen(request: EditorRequest, onClose: (Long?, Double?) -> Unit) {
                         HorizontalDivider()
                         Spacer(Modifier.height(10.dp))
                         PaddingHeading("Padding for this clip", MaterialTheme.typography.titleSmall, bold = true)
-                        val extra = if (item.note == END_NOTE) END_EXTRA_BEFORE else 0.0
+                        val extra = if (isReadAtTheEnd(item.note)) END_EXTRA_BEFORE else 0.0
                         PadEditor(
                             beforePad.toDouble(), afterPad.toDouble(), pads.first, pads.second,
                             extraBefore = extra,

@@ -5142,7 +5142,7 @@ fun ClipViewer(
                             // (3.2-D) this clip's own padding ("buffers" in the code; a single solve has its trim instead)
                             PaddingHeading(modifier = Modifier.padding(top = 4.dp))
                             val (ownBefore, ownAfter) = padsOf(current)
-                            val extra = if (current.cut.note == END_NOTE) END_EXTRA_BEFORE else 0.0
+                            val extra = if (isReadAtTheEnd(current.cut.note)) END_EXTRA_BEFORE else 0.0
                             PadEditor(
                                 footage.beforePad.toDouble(), footage.afterPad.toDouble(), ownBefore, ownAfter,
                                 extraBefore = extra,

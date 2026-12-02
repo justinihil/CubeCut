@@ -197,4 +197,29 @@ class EndDisplayTest {
         assertEquals(1, votedTime(mapOf("20.45" to 1, "20.455" to 1))?.second)
         assertNull(votedTime(emptyMap()))
     }
+
+    /**
+     * (4.0-N, owner 2026-12-02) A time other times come close to is taken anyway, the longest of them, and named as not sure. The reads
+     * are the owner's not-found videos and the competition videos.
+     */
+    @Test
+    fun anUnsureTimeIsTheLongestAndNamesTheOthers() {
+        // 155054 (right: 47.520): most pictures read 41.520
+        val a = pickEndTime(mapOf("41.520" to 10, "47.520" to 7, "41.526" to 1))!!
+        assertEquals("47.520", a.text)
+        assertEquals(7, a.agreeing)
+        assertEquals(listOf("41.520"), a.others)
+        // 150552 (right: 58.700): 60.700 can't be shown, so 58.70
+        val b = pickEndTime(mapOf("60.700" to 1, "8.700" to 1, "00.700" to 2, "58.70" to 1))!!
+        assertEquals("58.70", b.text)
+        assertTrue(b.others.containsAll(listOf("8.700", "00.700")) && "60.700" !in b.others)
+        // 143409 (right: 13.609)
+        assertEquals("13.00", pickEndTime(mapOf("13.00" to 2, "3.003" to 1))?.text)
+        // sure ones: nothing named
+        assertEquals(emptyList<String>(), pickEndTime(mapOf("6.569" to 10, "6.565" to 4))?.others)
+        assertEquals("18.586", pickEndTime(mapOf("8.586" to 4, "18.586" to 3, "18.566" to 2))?.text)
+        assertEquals(emptyList<String>(), pickEndTime(mapOf("3.821" to 2, "1:03.821" to 1))?.others)
+        // one picture is still not enough
+        assertNull(pickEndTime(mapOf("5.097" to 1, "6.120" to 1)))
+    }
 }
