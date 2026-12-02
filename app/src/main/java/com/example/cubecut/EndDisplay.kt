@@ -18,6 +18,7 @@ package com.example.cubecut
 
 import kotlin.math.abs
 import kotlin.math.max
+import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
 // (4.0-L) A timer shown at the END of the video (owner, 2026-11-29: competition videos). The timer, a Stackmat, can't be read while you
@@ -66,6 +67,15 @@ private const val END_AGREE = 2
  * to 8.700, 58.70 and 60.700 1 (150552, right: 58.700; 60.700 can't be shown), 13.00 2 to 3.003 1 (143409, right: 13.609).
  */
 private const val END_CLEAR = 2
+
+/**
+ * (4.0-N) A Stackmat G4 (the one with *SAVE*) shows its digits on an arch that follows its curved window: the left ones tilt left, the
+ * right ones right, the middle ones stand higher. A row is read as straight, with one slant, so none of the owner's 5 G4 videos was read.
+ * When nothing is read in the last second, the pictures are read again made straight for an arch of each of these bends (how far a
+ * place is below the middle: this times its distance from the middle, squared, in half-size pixels). Alone, each read 1 to 4 of the 5;
+ * 3 bends cost 3 reads a picture, only in videos where nothing was read straight.
+ */
+private val END_ARCHES = doubleArrayOf(0.001, 0.0015, 0.002)
 
 /**
  * When fewer agree, this many frames on each side of a picture that read something are read too, this far apart: a display that was held
@@ -182,11 +192,15 @@ fun findEndDisplay(
     val firstSeen = HashMap<String, Double>()
     val readAt = ArrayList<Double>()
     var pictures = 0
+    var onAnArch = false
+    val bendsOf = HashMap<String, MutableSet<Double>>()     // (on an arch) which bends read each time
     val from = max(0.0, durationSec - END_LOOK_SEC)
     fun read(t: Double) {
         val g = at(t)?.shrunk(END_SHRINK) ?: return
         pictures++
-        val reads = endReads(g)
+        val reads = if (!onAnArch) endReads(g) else END_ARCHES.flatMap { bend ->
+            endReads(straightened(g, bend)).onEach { bendsOf.getOrPut(it) { HashSet() }.add(bend) }
+        }.distinct()
         if (reads.isNotEmpty()) readAt.add(t)
         for (r in reads) {
             votes[r] = (votes[r] ?: 0) + 1
@@ -196,7 +210,14 @@ fun findEndDisplay(
     val times = generateSequence(from) { it + END_STEP }.takeWhile { it < durationSec - 1e-6 }.toList()
     // the last second first: a camera that moved at the end mostly shows nothing there
     for (u in times.filter { it >= durationSec - PROBE_SEC }) read(u)
-    if (votes.isEmpty()) { notes.add("nothing read in the last second"); return null }
+    if (votes.isEmpty()) {
+        // (4.0-N) a Stackmat G4: its digits on an arch
+        onAnArch = true
+        pictures = 0
+        for (u in times.filter { it >= durationSec - PROBE_SEC }) read(u)
+        if (votes.isEmpty()) { notes.add("nothing read in the last second"); return null }
+        notes.add("read as on an arch")
+    }
     for (u in times.filter { it < durationSec - PROBE_SEC }) read(u)
     // a display seen for a moment only (0.3 s): the frames next to the pictures that read something are read too
     if ((votedTime(votes)?.second ?: 0) < END_AGREE) {
@@ -206,7 +227,13 @@ fun findEndDisplay(
         }
     }
     notes.add("read at the end: " + votes.entries.joinToString(", ") { "${it.key} x${it.value}" }.ifEmpty { "nothing" })
-    val pick = pickEndTime(votes) ?: return null
+    val pick = pickEndTime(votes, strict = onAnArch) ?: return null
+    // (on an arch, the time must be read at 2 bends: bent, a straight display drawn as 19.107 read 1.510 at one bend, in every picture;
+    // the owner's 5 G4 videos read theirs at 2 or 3)
+    if (onAnArch && bendsOf.filterKeys { supports(it, pick.text) }.values.flatten().toSet().size < 2) {
+        notes.add("${pick.text} read at one bend only: not taken")
+        return null
+    }
     if (pick.others.isNotEmpty()) notes.add("not clear: ${pick.others.joinToString(", ")} read too; took the longest, ${pick.text}")
     val shown = firstSeen.filterKeys { supports(it, pick.text) }.values.min()
     // (for the report: where the solve seems to have ended)
@@ -221,10 +248,13 @@ internal class EndPick(val text: String, val agreeing: Int, val others: List<Str
  * The time to take from [votes] (each time read, in how many pictures), or null. The time most pictures agree on ([votedTime]) must be
  * read in [END_AGREE] pictures. It is sure when no other time comes close ([END_CLEAR]), on its own or (4.0-N) all of them together;
  * else (4.0-N, owner 2026-12-02) the longest of them is taken and they are named. Times a timer can't show (60 seconds or more without
- * minutes: 60.700 for 58.700) aren't counted, nor 0 ([isSolveTime]).
+ * minutes: 60.700 for 58.700) aren't counted, nor 0 ([isSolveTime]). (4.0-N) When [strict] (read on an arch, [END_ARCHES]: three
+ * bends of each picture read three times as many stray times), a time with minutes counts, and a time can be taken as the longest, only
+ * when read in [END_AGREE] pictures (the owner's G4 videos: 6:12.530 for 12.530, an unlit digit read as minutes, and 17.100 for 12.149,
+ * each in 1 picture).
  */
-internal fun pickEndTime(votes: Map<String, Int>): EndPick? {
-    val shown = votes.filterKeys { isSolveTime(it) }
+internal fun pickEndTime(votes: Map<String, Int>, strict: Boolean = false): EndPick? {
+    val shown = votes.filter { (time, n) -> isSolveTime(time) && (!strict || ':' !in time || n >= END_AGREE) }
     fun support(x: String) = shown.entries.sumOf { (y, n) -> if (supports(y, x)) n else 0 }
     val (voted, agreeing) = votedTime(shown) ?: return null
     if (agreeing < END_AGREE) return null
@@ -234,7 +264,8 @@ internal fun pickEndTime(votes: Map<String, Int>): EndPick? {
     // 3.003 2 each, 13.605 and two more 1 each)
     if (rivals.isEmpty() && apart.sumOf { shown.getValue(it) } * END_CLEAR >= agreeing) rivals = apart
     if (rivals.isEmpty()) return EndPick(voted, agreeing, emptyList())
-    val longest = (rivals + voted).maxWith(compareBy<String> { parseTimeSeconds(it) ?: 0.0 }.thenBy { support(it) }.thenBy { it.length })
+    val longest = (rivals + voted).filter { !strict || support(it) >= END_AGREE }
+        .maxWith(compareBy<String> { parseTimeSeconds(it) ?: 0.0 }.thenBy { support(it) }.thenBy { it.length })
     return EndPick(longest, support(longest), (rivals + voted).filter { !goesWith(it, longest) })
 }
 
@@ -292,6 +323,24 @@ private fun gridsThrough(row: SegmentRow): List<SegmentGrid> {
         SegmentGrid.through(SegmentRow(row.text, row.score, row.turn, row.slope, row.lean, row.height, row.digitWidth, row.top, row.bottom, rights, row.dark))
             ?.takeIf { it.decimals == 3 }
     }
+}
+
+/**
+ * (4.0-N) [g] made straight for a row on an arch of [bend] ([END_ARCHES]): each place moved up by [bend] times its distance from the
+ * middle, squared, and turned to stand upright as the arch's digits lean. Around the picture's middle: a display elsewhere is only
+ * moved or tilted a little more, which a row's slope and slant take up.
+ */
+private fun straightened(g: GrayPic, bend: Double): GrayPic {
+    val out = ByteArray(g.w * g.h)
+    val x0 = g.w / 2.0
+    val y0 = g.h / 2.0
+    for (y in 0 until g.h) for (x in 0 until g.w) {
+        val dx = x - x0
+        val fx = (x - 2 * bend * dx * (y - y0)).roundToInt().coerceIn(0, g.w - 1)
+        val fy = (y + bend * dx * dx).roundToInt().coerceIn(0, g.h - 1)
+        out[y * g.w + x] = g.d[fy * g.w + fx]
+    }
+    return GrayPic(g.w, g.h, out)
 }
 
 /**

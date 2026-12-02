@@ -152,8 +152,9 @@ class EndDisplayTest {
         for ((pitch, lean) in listOf(0.78 to 0.0, 0.68 to 0.1)) for (ghost in listOf(0, 15))
             for (shown in listOf("6.821", "1:13.821", "1: 3.821", "8.332", "20.459", "54.825", "19.107", "5.097", "49.684")) {
                 val v = video(shown, held = display(shown, ghost, pitch, lean))
-                val text = findEndDisplay({ t -> v(t) }, 30.0)?.text ?: continue
-                assertEquals("pitch $pitch, lean $lean, ghost $ghost", parseTimeSeconds(shown.replace(": ", ":0")), parseTimeSeconds(text))
+                val notes = ArrayList<String>()
+                val text = findEndDisplay({ t -> v(t) }, 30.0, notes = notes)?.text ?: continue
+                assertEquals("pitch $pitch, lean $lean, ghost $ghost: ${notes.joinToString("; ")}", parseTimeSeconds(shown.replace(": ", ":0")), parseTimeSeconds(text))
                 right++
             }
         // (10 of 36 when it was made, 2026-11-29: drawn displays are harder than the real ones, 9 of 12)
@@ -227,5 +228,22 @@ class EndDisplayTest {
         val c = pickEndTime(mapOf("13.00" to 2, "3.609" to 5, "13.605" to 1, "3.003" to 2, "7.003" to 1, "1.003" to 1))!!
         assertEquals("13.605", c.text)
         assertTrue(c.others.isNotEmpty())
+    }
+
+    /**
+     * (4.0-N) Read on an arch (a Stackmat G4), three bends of each picture read more stray times: there a time with minutes, or the
+     * longest, must be read in 2 pictures. The reads are the owner's G4 videos.
+     */
+    @Test
+    fun onAnArchAStrayReadIsNotTaken() {
+        // 134340 (right: 12.530): an unlit digit read as minutes, once
+        val minutes = mapOf("6:12.530" to 1, "12.530" to 7, "2.530" to 3, "12.53" to 2)
+        assertEquals("12.530", pickEndTime(minutes, strict = true)?.text)
+        // 133720 (12.149, or 12.148: its last digit is unclear): 17.100 read once is not the longest taken; still to check
+        val stray = mapOf("12.199" to 1, "12.149" to 2, "12.144" to 1, "17.100" to 1)
+        assertEquals("17.100", pickEndTime(stray)?.text)
+        val a = pickEndTime(stray, strict = true)!!
+        assertEquals("12.149", a.text)
+        assertTrue(a.others.isNotEmpty())
     }
 }

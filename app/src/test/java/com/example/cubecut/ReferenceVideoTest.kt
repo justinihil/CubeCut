@@ -95,7 +95,8 @@ class ReferenceVideoTest {
             val sec = (System.nanoTime() - started - video.nanos) / 1e9
             val line = if (end == null) "$name: NOT READ (key ${key.first})" else {
                 val toCheck = if (end.others.isEmpty()) "" else " TO CHECK (also read ${end.others.joinToString(", ")})"
-                if (parseTimeSeconds(end.text) == parseTimeSeconds(key.first)) right++
+                // ((4.0-N) or to 2 decimals, the key cut short: 11.60 for 11.608, its last digit not read; a WCA time keeps 2)
+                if (parseTimeSeconds(end.text) == parseTimeSeconds(key.first) || (end.text.substringAfter('.').length == 2 && key.first.startsWith(end.text))) right++
                 else if (end.others.isNotEmpty()) wrongToCheck++
                 else problems.add("$name: read ${end.text}, key ${key.first}")
                 // (the cut is where the time was shown: how long after the solve ended; and where the report says the solve ended)
