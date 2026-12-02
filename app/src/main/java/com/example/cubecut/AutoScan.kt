@@ -208,10 +208,7 @@ fun analyzeByItself(
         }
         // (a number the user chose is a solid one)
         val found = if (segments != null) null
-        else findTimer(
-            pic, durationSec, fonts, near, { solidLooked = it; looking() }, isCancelled, if (near == null) otherKind else null, hinted as? TimerHint.Solid, log,
-            giveUpEarly = movedAtTheEnd
-        )
+        else findTimer(pic, durationSec, fonts, near, { solidLooked = it; looking() }, isCancelled, if (near == null) otherKind else null, hinted as? TimerHint.Solid, log)
         if (found?.fromHint == true) fromHint = true
         part().let { (sec, pics) -> timing.findSec = sec; timing.findPictures = pics }
         segments?.let { s ->

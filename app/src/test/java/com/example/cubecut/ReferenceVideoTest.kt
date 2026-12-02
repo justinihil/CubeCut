@@ -636,7 +636,7 @@ class ReferenceVideoTest {
                     segments = r.found
                     segmentTimes = r.held
                     segments != null
-                }, log = log, giveUpEarly = moved)
+                }, log = log)
                 val timer = found.timer
                 when {
                     segments != null -> "seven segments"

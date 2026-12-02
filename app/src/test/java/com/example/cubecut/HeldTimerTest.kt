@@ -196,4 +196,19 @@ class HeldTimerTest {
     fun numbersThatChangeTooSoon_areNotATimer() {
         assertNull(findTimer({ t -> draw("%.2f".format(Locale.ROOT, 30 + floor(t / 6) * 0.37), "13.01") }, duration, fonts, otherKind = { false }).timer)
     }
+
+    /** (4.0-N) The sign that a timer hides its running time: 2 different times standing still at one place; not 1s only, not one time. */
+    @Test
+    fun aSignOfATimerThatHidesItsTime() {
+        fun at(t: Double, text: String, x: Int = 400) = Sighting(t, TimeRow(text, 0.9f, 100.0, x, 600, x + 250, 700, false, 0, emptyList()))
+        assertTrue(mayHideItsTime(listOf(at(10.0, "12.38"), at(10.5, "12.38"), at(40.0, "15.68"), at(40.5, "15.68"))))
+        // a patterned mat read as 1s
+        assertFalse(mayHideItsTime(listOf(at(10.0, "1.11"), at(10.5, "1.11"), at(40.0, "11.11"), at(40.5, "11.11"))))
+        // one time only (a competition video), and 0.00
+        assertFalse(mayHideItsTime(listOf(at(10.0, "0.00"), at(10.5, "0.00"), at(40.0, "15.68"), at(40.5, "15.68"))))
+        // each seen in one picture only
+        assertFalse(mayHideItsTime(listOf(at(10.0, "12.38"), at(40.0, "15.68"))))
+        // at two places on the screen
+        assertFalse(mayHideItsTime(listOf(at(10.0, "12.38"), at(10.5, "12.38"), at(40.0, "15.68", x = 1200), at(40.5, "15.68", x = 1200))))
+    }
 }
