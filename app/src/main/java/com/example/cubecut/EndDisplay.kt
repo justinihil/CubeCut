@@ -16,8 +16,10 @@
  */
 package com.example.cubecut
 
+import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
@@ -125,6 +127,16 @@ private const val MOVED_STEP = 0.6
 private const val PROBE_SEC = 1.0
 
 /**
+ * (4.0-N) ...and, one picture every [BACK_STEP], this far back from the end, where the camera had moved ([StillScene]): a display can be
+ * held up a few seconds before the end, the phone then put back down (the owner's not-found videos: 4, shown 2 to 5 s before the end;
+ * read in the last 6 s, all 4 were read; the camera kept moving from 5.4 to 6.6 s before the end on). Only back to where the camera
+ * began to move for good ([StillScene.movingSince]), so a home video whose phone is picked up at the very end costs little more. When
+ * something is read back there, the pictures around it are read as at the end.
+ */
+private const val END_BACK_SEC = 6.0
+private const val BACK_STEP = 0.25
+
+/**
  * (owner, 2026-11-29) A display read first is taken when the video is at most the time read and this much more: about one solve long
  * (12 competition videos: 13 to 31 s more). A session of many solves is longer, and its usual search goes first.
  */
@@ -208,22 +220,33 @@ fun findEndDisplay(
         }
     }
     val times = generateSequence(from) { it + END_STEP }.takeWhile { it < durationSec - 1e-6 }.toList()
-    // the last second first: a camera that moved at the end mostly shows nothing there
-    for (u in times.filter { it >= durationSec - PROBE_SEC }) read(u)
+    // the last second first: a camera that moved at the end mostly shows nothing there; (4.0-N) and back to where it began to move
+    val movedFrom = quick.movingSince()
+    val back = generateSequence(durationSec - PROBE_SEC - BACK_STEP) { it - BACK_STEP }
+        .takeWhile { it >= maxOf(movedFrom - MOVED_STEP / 2, durationSec - END_BACK_SEC, 0.0) }.toList()
+    val last = times.filter { it >= durationSec - PROBE_SEC }
+    for (u in last) read(u)
+    val lookedBack = votes.isEmpty()
+    if (lookedBack) for (u in back) read(u)
+    val probe = last + back
     if (votes.isEmpty()) {
         // (4.0-N) a Stackmat G4: its digits on an arch
         onAnArch = true
         pictures = 0
-        for (u in times.filter { it >= durationSec - PROBE_SEC }) read(u)
+        for (u in probe) read(u)
         if (votes.isEmpty()) { notes.add("nothing read in the last second"); return null }
         notes.add("read as on an arch")
     }
-    for (u in times.filter { it < durationSec - PROBE_SEC }) read(u)
+    // (4.0-N) the rest of the last seconds, and around a display shown before them
+    val earliest = readAt.minOrNull() ?: durationSec
+    val rest = if (earliest >= from) times else generateSequence(max(0.0, earliest - 1.0)) { it + END_STEP }.takeWhile { it < durationSec - 1e-6 }.toList()
+    if (earliest < from) notes.add("shown %.1f s before the end".format(Locale.ROOT, durationSec - earliest))
+    for (u in rest.filter { it < durationSec - PROBE_SEC && !(lookedBack && back.any { b -> abs(b - it) < 1e-6 }) }) read(u)
     // a display seen for a moment only (0.3 s): the frames next to the pictures that read something are read too
     if ((votedTime(votes)?.second ?: 0) < END_AGREE) {
         for (seen in readAt.toList()) for (k in 1..CLOSER_FRAMES) for (side in listOf(-1, 1)) {
             val u = seen + side * k * CLOSER_STEP
-            if (u >= from && u < durationSec - 1e-6) read(u)
+            if (u >= min(from, earliest - 1.0) && u < durationSec - 1e-6) read(u)
         }
     }
     notes.add("read at the end: " + votes.entries.joinToString(", ") { "${it.key} x${it.value}" }.ifEmpty { "nothing" })
@@ -436,6 +459,13 @@ private fun withMinutes(text: String, grid: SegmentGrid, g: GrayPic): String {
 internal class StillScene(val times: DoubleArray, val away: DoubleArray, val limit: Double) {
     /** Did the camera move (or a hand cover it) at the very end? */
     fun movedAtTheEnd(): Boolean = away.takeLast(MOVED_OF).count { it > limit } >= MOVED
+
+    /** (4.0-N) Since when the camera kept moving (or a hand kept covering it) to the end: its first picture of that; the end if not. */
+    fun movingSince(): Double {
+        var i = away.size
+        while (i > 0 && away[i - 1] > limit) i--
+        return times.getOrNull(i) ?: Double.MAX_VALUE
+    }
 
     /**
      * Where the solve ended, going back from the display at [shownSec]: just after the last two still pictures in a row. Null when there
