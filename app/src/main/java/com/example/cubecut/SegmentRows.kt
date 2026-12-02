@@ -427,8 +427,11 @@ private class Piece(val parts: List<Blob>, val x0: Double, val y0: Double, val x
     val area = parts.sumOf { it.area }
 }
 
-/** The seven-segment rows of [pic], best first. The work is shared between the processor's cores. */
-fun segmentRows(pic: GrayPic): List<SegmentRow> {
+/**
+ * The seven-segment rows of [pic], best first. The work is shared between the processor's cores. (4.0-N) With [dropWideEnds], a row
+ * whose first or last piece is too wide to be a digit is read without it ([readSegmentRow]); for the end reader only.
+ */
+fun segmentRows(pic: GrayPic, dropWideEnds: Boolean = false): List<SegmentRow> {
     val masks = arrayOfNulls<Pair<Bits, Bits>>(BLOCKS.size)
     IntStream.range(0, BLOCKS.size).parallel().forEach { masks[it] = darkerAndLighter(pic, BLOCKS[it]) }
     class Job(val block: Int, val mask: Bits, val dark: Boolean, val k: Int)
@@ -440,12 +443,12 @@ fun segmentRows(pic: GrayPic): List<SegmentRow> {
     val found = arrayOfNulls<List<SegmentRow>>(jobs.size)
     IntStream.range(0, jobs.size).parallel().forEach { i ->
         val j = jobs[i]
-        found[i] = rowsOf(Blobs(j.mask.closed(j.k).toBooleans(), pic.w, pic.h), j.block, j.dark)
+        found[i] = rowsOf(Blobs(j.mask.closed(j.k).toBooleans(), pic.w, pic.h), j.block, j.dark, dropWideEnds)
     }
     return found.flatMap { it!! }.sortedByDescending { it.score }
 }
 
-private fun rowsOf(blobs: Blobs, block: Int, dark: Boolean): List<SegmentRow> {
+private fun rowsOf(blobs: Blobs, block: Int, dark: Boolean, dropWideEnds: Boolean): List<SegmentRow> {
     val least = max(MIN_DIGIT.toDouble(), block * 1.1)
     val most = min(MAX_DIGIT.toDouble(), block * 5.5)
     // (in the turned picture a blob is at most this much bigger or smaller; a part of a digit is smaller)
@@ -459,7 +462,7 @@ private fun rowsOf(blobs: Blobs, block: Int, dark: Boolean): List<SegmentRow> {
         for (p in boxes + stacked(boxes, least, most)) {
             if (p.h >= least && p.h <= most && p.w <= 1.6 * p.h && p.w >= 0.07 * p.h && p.area >= 0.06 * p.w * p.h) pieces.add(p)
         }
-        if (pieces.size >= ROW_DIGITS) chain(blobs, pieces.sortedBy { it.cx }, turn, dark, out)
+        if (pieces.size >= ROW_DIGITS) chain(blobs, pieces.sortedBy { it.cx }, turn, dark, dropWideEnds, out)
     }
     return out
 }
@@ -543,7 +546,7 @@ private fun boxIn(runs: IntArray, m: Flat, into: DoubleArray) {
 }
 
 /** Chains digit-sized blobs, left to right, and reads what comes of it. */
-private fun chain(blobs: Blobs, pieces: List<Piece>, turn: Flat, dark: Boolean, out: MutableList<SegmentRow>) {
+private fun chain(blobs: Blobs, pieces: List<Piece>, turn: Flat, dark: Boolean, dropWideEnds: Boolean, out: MutableList<SegmentRow>) {
     val n = pieces.size
     val next = IntArray(n) { -1 }
     val hasPrevious = BooleanArray(n)
@@ -571,7 +574,7 @@ private fun chain(blobs: Blobs, pieces: List<Piece>, turn: Flat, dark: Boolean, 
         while (k >= 0) { row.add(pieces[k]); k = next[k] }
         if (row.size < ROW_DIGITS || row.size > ROW_BLOBS) continue
         for (a in 0 until max(1, row.size - ROW_PART + 1)) {
-            readSegmentRow(blobs, row.subList(a, min(row.size, a + ROW_PART)), turn, dark)?.let { out.add(it) }
+            readSegmentRow(blobs, row.subList(a, min(row.size, a + ROW_PART)), turn, dark, dropWideEnds)?.let { out.add(it) }
         }
     }
 }
@@ -620,7 +623,15 @@ private fun middleOf(v: List<Double>): Double {
     return if (s.size % 2 == 1) s[s.size / 2] else (s[s.size / 2 - 1] + s[s.size / 2]) / 2
 }
 
-private fun readSegmentRow(blobs: Blobs, row: List<Piece>, turn: Flat, dark: Boolean): SegmentRow? {
+/**
+ * The row [row] makes, or null. (4.0-N) With [dropWideEnds], a first or last piece too wide to be a digit is left out and the rest
+ * read again: held up close, a Stackmat's row took in its power button, right beside the last digit (the owner's not-found videos: 19.749
+ * read "17744?", 43.045, 12.355 likewise). Its middle is well above the digits', so the row's slope, and with it every digit's place, was
+ * out, and the row was judged under END_ROW_WORTH. Reading every row also without its end pieces read more wrong last digits (6.565 for
+ * 6.569, 18.566 for 18.586) and took twice as long; leaving out every end piece that isn't a digit took twice as long too (on a patterned
+ * mat nearly every row has one).
+ */
+private fun readSegmentRow(blobs: Blobs, row: List<Piece>, turn: Flat, dark: Boolean, dropWideEnds: Boolean): SegmentRow? {
     val n = row.size
     val mx = row.sumOf { it.cx } / n
     val my = row.sumOf { it.cy } / n
@@ -668,6 +679,14 @@ private fun readSegmentRow(blobs: Blobs, row: List<Piece>, turn: Flat, dark: Boo
     val rough = (max(0, start - LEAN_STEP + 1)..min(ROW_LEANS.size - 1, start + LEAN_STEP - 1)).maxByOrNull { roughAt(it) }!!
     val close = (max(0, rough - 1)..min(ROW_LEANS.size - 1, rough + 1)).map { at(ROW_LEANS[it], false) }
     val best = close.maxByOrNull { it.score }!!
+    if (dropWideEnds && n > ROW_DIGITS) {
+        val m = Flat.level(slope, best.lean).after(turn)
+        val box = DoubleArray(4)
+        fun tooWide(i: Int): Boolean { boxIn(cuts[i].runs, m, box); return box[2] - box[0] > 1.3 * best.digitWidth }
+        val from = if (tooWide(0)) 1 else 0
+        val to = if (tooWide(n - 1)) n - 1 else n
+        if (to - from < n) return if (to - from >= ROW_DIGITS) readSegmentRow(blobs, row.subList(from, to), turn, dark, true) else null
+    }
     if (best.score < ROW_MEAN) return null
     at(best.lean, false)                                // (fills the boxes, digits and likenesses again)
     val all = String(CharArray(n) { if (digits[it] >= 0 && likes[it] >= ROW_DIGIT) '0' + digits[it] else '?' })

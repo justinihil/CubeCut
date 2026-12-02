@@ -221,5 +221,11 @@ class EndDisplayTest {
         assertEquals(emptyList<String>(), pickEndTime(mapOf("3.821" to 2, "1:03.821" to 1))?.others)
         // one picture is still not enough
         assertNull(pickEndTime(mapOf("5.097" to 1, "6.120" to 1)))
+        // (4.0-N) a display reset before it was held up (150235): 0 is no solve
+        assertNull(pickEndTime(mapOf("0.000" to 13, "7.000" to 1)))
+        // (4.0-N) several other times, each read too seldom on its own, together make it unsure (143409, right 13.609)
+        val c = pickEndTime(mapOf("13.00" to 2, "3.609" to 5, "13.605" to 1, "3.003" to 2, "7.003" to 1, "1.003" to 1))!!
+        assertEquals("13.605", c.text)
+        assertTrue(c.others.isNotEmpty())
     }
 }

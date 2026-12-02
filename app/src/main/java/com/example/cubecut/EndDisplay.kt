@@ -219,22 +219,31 @@ internal class EndPick(val text: String, val agreeing: Int, val others: List<Str
 
 /**
  * The time to take from [votes] (each time read, in how many pictures), or null. The time most pictures agree on ([votedTime]) must be
- * read in [END_AGREE] pictures. It is sure when no other time comes close ([END_CLEAR]); else (4.0-N, owner 2026-12-02) the longest of
- * them is taken and they are named. Times a timer can't show (60 seconds or more without minutes: 60.700 for 58.700) aren't counted.
+ * read in [END_AGREE] pictures. It is sure when no other time comes close ([END_CLEAR]), on its own or (4.0-N) all of them together;
+ * else (4.0-N, owner 2026-12-02) the longest of them is taken and they are named. Times a timer can't show (60 seconds or more without
+ * minutes: 60.700 for 58.700) aren't counted, nor 0 ([isSolveTime]).
  */
 internal fun pickEndTime(votes: Map<String, Int>): EndPick? {
-    val shown = votes.filterKeys { canBeShown(it) }
+    val shown = votes.filterKeys { isSolveTime(it) }
     fun support(x: String) = shown.entries.sumOf { (y, n) -> if (supports(y, x)) n else 0 }
     val (voted, agreeing) = votedTime(shown) ?: return null
     if (agreeing < END_AGREE) return null
-    val rivals = shown.keys.filter { !goesWith(it, voted) && support(it) * END_CLEAR >= agreeing }
+    val apart = shown.keys.filter { !goesWith(it, voted) }
+    var rivals = apart.filter { support(it) * END_CLEAR >= agreeing }
+    // (4.0-N) other times, none read often enough on its own, can come that close together (143409, right 13.609: 3.609 5, 13.00 and
+    // 3.003 2 each, 13.605 and two more 1 each)
+    if (rivals.isEmpty() && apart.sumOf { shown.getValue(it) } * END_CLEAR >= agreeing) rivals = apart
     if (rivals.isEmpty()) return EndPick(voted, agreeing, emptyList())
     val longest = (rivals + voted).maxWith(compareBy<String> { parseTimeSeconds(it) ?: 0.0 }.thenBy { support(it) }.thenBy { it.length })
     return EndPick(longest, support(longest), (rivals + voted).filter { !goesWith(it, longest) })
 }
 
-/** Can a timer show [time]? Its seconds (after any minutes) are below 60. */
-private fun canBeShown(time: String): Boolean = (time.substringAfter(':').substringBefore('.').toIntOrNull() ?: 0) < 60
+/**
+ * Can [time] be a solve's, shown on a timer? Its seconds (after any minutes) are below 60, and (4.0-N) it is more than 0: one not-found
+ * video showed the display after it was reset (20260920_150235, 0.000 in 13 pictures).
+ */
+private fun isSolveTime(time: String): Boolean =
+    (time.substringAfter(':').substringBefore('.').toIntOrNull() ?: 0) < 60 && (parseTimeSeconds(time) ?: 0.0) > 0.0
 
 // ---------------------------------------------------------------------------------------
 // reading the display
@@ -293,7 +302,7 @@ private fun gridsThrough(row: SegmentRow): List<SegmentGrid> {
 private fun endReads(g: GrayPic): List<String> {
     val all = ArrayList<EndRead>()
     // (a patterned mat makes hundreds of rows of 1s; a display held up close is big)
-    val rows = segmentRows(g).filter { it.score >= END_ROW_WORTH && it.height >= END_MIN_DIGIT * g.w && !it.text.all { c -> c == '1' } }
+    val rows = segmentRows(g, dropWideEnds = true).filter { it.score >= END_ROW_WORTH && it.height >= END_MIN_DIGIT * g.w && !it.text.all { c -> c == '1' } }
     for (row in rows.take(END_ROWS_CHECKED)) for (through in gridsThrough(row)) {
         val grid = through.widenedIn(g)
         val (r, here) = heldSegmentRow(grid, g) ?: continue

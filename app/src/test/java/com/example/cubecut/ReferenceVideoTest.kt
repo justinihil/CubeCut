@@ -143,17 +143,17 @@ class ReferenceVideoTest {
                 val full = video.at(t) ?: break
                 for (s in shrinks.drop(1)) {
                     val p = full.shrunk(s)
-                    val reads = segmentRows(p).filter { it.score >= 0.72 && it.height >= 0.04 * p.w && !it.text.all { c -> c == '1' } }.take(24)
+                    val reads = segmentRows(p, dropWideEnds = true).filter { it.score >= 0.72 && it.height >= 0.04 * p.w && !it.text.all { c -> c == '1' } }.take(24)
                         .mapNotNull { r -> SegmentGrid.through(r)?.widenedIn(p)?.let { heldSegmentRow(it, p) }?.let { (row, here) -> "${row.text} h${here.height.toInt()} gap%.2f".format(Locale.ROOT, here.gap / here.pitch) } }
                     println("  t=%.2f shrink %d: %s".format(Locale.ROOT, t, s, reads.distinct()))
                 }
                 val g = full.shrunk(shrinks.firstOrNull() ?: 2)
-                val rows = segmentRows(g)
+                val rows = segmentRows(g, dropWideEnds = true)
                 val worth = rows.filter { it.score >= 0.72 }
                 println(
                     "  t=%.2f %dx%d: %d rows, %d worth reading, %d of them tall enough; best %s".format(
                         Locale.ROOT, t, g.w, g.h, rows.size, worth.size, worth.count { it.height >= 0.04 * g.w },
-                        rows.sortedByDescending { it.height }.take(4).joinToString(" | ") { "'${it.text}' %.2f h%.0f".format(Locale.ROOT, it.score, it.height) }
+                        rows.sortedByDescending { it.height }.take(4).joinToString(" | ") { "'${it.text}' %.2f h%.0f".format(Locale.ROOT, it.score, it.height) + (if (System.getenv("CUBECUT_END_SEES_MORE") != null) " [x%.0f-%.0f top%.0f lean%.2f slope%.2f turn%.2f %s]".format(Locale.ROOT, it.rights.first(), it.rights.last(), it.top, it.lean, it.slope, it.turn.b, if (it.dark) "dark" else "light") else "") }
                     )
                 )
                 for (row in worth.filter { it.height >= 0.04 * g.w }.take(6)) {
