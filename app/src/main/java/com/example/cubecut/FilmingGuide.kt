@@ -114,8 +114,9 @@ private val GUIDE_PAGES = listOf(
         listOf("Camera still, on a stand", "Timer in view all session", "Digits sharp, 3 mm+ in the preview")
     ),
     GuidePage(
-        // (Stackmat and GAN aren't read while you solve: user guide, step 1. A Stackmat held up at the end is: page 3.)
-        "Timer on the desk", "QiYi works best. Stackmat, GAN: not yet.",
+        // (Owner, 2026-12-03: "should also work". Only QiYis were tested on the desk; the user guide and the editor's
+        // "Couldn't find the timer" still say Stackmat and GAN aren't read while you solve.)
+        "Timer on the desk", "QiYi works best. Stackmat, GAN: should also work.",
         listOf("Camera still, on a stand", "Display facing the camera", "Hands and glare off it")
     ),
     GuidePage(
