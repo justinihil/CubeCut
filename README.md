@@ -54,7 +54,7 @@ The app has no internet permission and uploads nothing. Its saved list of sessio
 
 ## Support
 
-Questions, ideas and bug reports go to the **[CubeCut Discord](https://discord.gg/uW4HayEcjh)**. In the app: *⋮ → Join the Discord*, or tap the line at the bottom of the screen. For a bug, say your phone, Android version, CubeCut version (Android Settings → Apps → CubeCut) and timer, and add a screen recording if you can ([what helps](docs/user-guide.md#reporting-a-problem)).
+Questions, ideas and bug reports go to the **[CubeCut Discord](https://discord.gg/uW4HayEcjh)**. In the app: *⋮ → Join the Discord*, or tap the line at the bottom of the screen. For a bug, say your phone, Android version, CubeCut version (in the About window: tap the line at the bottom) and timer, and add a screen recording if you can ([what helps](docs/user-guide.md#reporting-a-problem)).
 
 CubeCut is shared as-is, so I can't promise fixes. Most problems come from something outside the tested setup above. The code is open, so you are welcome to fork it. The part most worth improving is the timer reader: `SolidDigits.kt` for screen fonts and `SegmentFinder.kt` for seven-segment displays ([algorithms](docs/algorithms.md)).
 

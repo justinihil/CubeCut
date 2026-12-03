@@ -1440,7 +1440,15 @@ fun AboutDialog(onDismiss: () -> Unit) {
                     modifier = Modifier.size(32.dp)
                 )
                 Spacer(Modifier.width(10.dp))
-                Text("CubeCut")
+                Column {
+                    Text("CubeCut")
+                    // (4.0, owner 2026-12-03) the version and the commit it was built from, to say in a bug report (the Discord)
+                    Text(
+                        "Version ${BuildConfig.VERSION_NAME} · ${BuildConfig.COMMIT}" + if (BuildConfig.DEBUG) " · test build" else "",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
         },
         text = {
@@ -1492,7 +1500,7 @@ fun AboutDialog(onDismiss: () -> Unit) {
 
 /**
  * The author credit: one small line, tap it to open the About window. (4.0, owner 2026-12-03) It also says *Join the Discord ›* (the
- * About window has the button), with a thin outline around it and the arrow so it reads as something to tap, in its own colours.
+ * About window has the button); the arrow says it can be tapped, in its own colours (owner: no outline around it either).
  */
 @Composable
 fun AuthorCreditLine(onClick: () -> Unit) {
@@ -1503,8 +1511,6 @@ fun AuthorCreditLine(onClick: () -> Unit) {
             color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
             textAlign = TextAlign.Center,
             modifier = Modifier
-                .clip(RoundedCornerShape(50))
-                .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f), RoundedCornerShape(50))
                 .clickable(onClick = onClick)
                 .padding(horizontal = 14.dp, vertical = 6.dp)
         )
