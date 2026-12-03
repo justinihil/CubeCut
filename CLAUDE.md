@@ -15,7 +15,7 @@ These run from the repo root. In PowerShell or cmd use `.\gradlew.bat`. The JDK 
 |---|---|---|
 | Build debug APK | `./gradlew assembleDebug` | ✅ passes |
 | Unit tests | `./gradlew testDebugUnitTest` | ✅ passes (pure-function tests, see app/README § Tests) |
-| Lint | `./gradlew lintDebug` | ❌ fails on 2 existing errors (see known-issues). Report → `app/build/reports/lint-results-debug.html` |
+| Lint | `./gradlew lintDebug` | ✅ passes, 0 errors (2026-12-03; warnings and hints remain). Report → `app/build/reports/lint-results-debug.html` |
 | Merged manifest | `./gradlew processDebugManifest` | ✅ |
 | Install on phone | `./gradlew installDebug` | Needs a connected device |
 | Instrumented tests | `./gradlew connectedDebugAndroidTest` | Needs a device; template test only |

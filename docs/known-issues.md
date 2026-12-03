@@ -6,7 +6,6 @@ Things that are wrong, fragile or untested today. When one is fixed, remove it f
 
 | Issue | Where | Notes |
 |---|---|---|
-| **`lintDebug` fails** with 2 errors | `Gallery.kt:3617-3618`: `PlayerView.setShutterBackgroundColor` / `setKeepContentOnPlayerReset` are Media3 `@UnstableApi` without `@OptIn` | 70 warnings and 47 hints besides (checked 2026-11-26, 3.3.0). Add `@OptIn(UnstableApi::class)` or a lint baseline |
 | **Dead template theme** | `app/src/main/java/com/example/cubecut/ui/theme/{Color,Theme,Type}.kt` | Unused, but declares a second `CubeCutTheme`, so a wrong auto-import is possible. An earlier changelog said it had been deleted. Delete it |
 | **Thin tests** | `app/src/test`, `ExampleInstrumentedTest` | Unit tests cover the pure functions (`computeClips`, `parseTimeSeconds`, `mergeRescan`, `checkCuts`, the v7 field helpers), and since 3.3-C the finders, readers and scans on drawn pictures. The reference videos are run on the PC only when asked (`ReferenceVideoTest`, not in CI). The SQL (including the v7 and v8 upgrades) and the UI are checked only on the phone. See [app/README § Tests](../app/README.md#tests) |
 | **Find solves estimate is too high** | `estMin` = 0.15 × video length (`MainActivity.kt`); measured 0.09 (csTimer) and 0.11 (QiYi) on the owner's phone | Slower phones need more |

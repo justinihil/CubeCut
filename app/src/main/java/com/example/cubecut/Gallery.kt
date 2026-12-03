@@ -180,6 +180,7 @@ import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import androidx.core.content.ContextCompat
@@ -1508,6 +1509,20 @@ fun AuthorCreditLine(onClick: () -> Unit) {
                 .padding(horizontal = 14.dp, vertical = 6.dp)
         )
     }
+}
+
+/**
+ * The viewer's player view, made once per playing page. Media3 marks two of its settings as API that may still change
+ * (`@UnstableApi`): they are opted into here only (lint's UnsafeOptInUsageError otherwise), and a Media3 update may need a look here.
+ */
+@androidx.annotation.OptIn(markerClass = [UnstableApi::class])
+private fun viewerPlayerView(ctx: Context, player: Player): PlayerView {
+    val pv = LayoutInflater.from(ctx).inflate(R.layout.video_player_view, null) as PlayerView
+    pv.useController = false          // the controls are drawn by CubeCut (PlayerOverlay), not by the player
+    pv.setShutterBackgroundColor(android.graphics.Color.TRANSPARENT)    // no black cover while the player starts
+    pv.setKeepContentOnPlayerReset(true)
+    pv.player = player
+    return pv
 }
 
 /**
@@ -4864,14 +4879,7 @@ fun ClipViewer(
                     val playing = page == activePage && playable
                     if (playing) {
                         AndroidView(
-                            factory = { ctx ->
-                                val pv = LayoutInflater.from(ctx).inflate(R.layout.video_player_view, null) as PlayerView
-                                pv.useController = false          // the controls are drawn by CubeCut (PlayerOverlay), not by the player
-                                pv.setShutterBackgroundColor(android.graphics.Color.TRANSPARENT)    // no black cover while the player starts
-                                pv.setKeepContentOnPlayerReset(true)
-                                pv.player = player
-                                pv
-                            },
+                            factory = { ctx -> viewerPlayerView(ctx, player) },
                             modifier = Modifier.fillMaxSize(),
                             // a swipe to another clip removes this view: unhook it from the player, or the player keeps it alive
                             // (and keeps telling it about every event) until the viewer closes
