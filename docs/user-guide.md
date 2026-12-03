@@ -97,7 +97,7 @@ The **Sessions** tab's switch shows **All**, **Sessions** or **Single solves** (
 
 ## Reporting a problem
 
-CubeCut is shared as-is (see [README](../README.md#support)). If you do report something, include:
+CubeCut is shared as-is (see [README](../README.md#support)). Questions, ideas and bug reports go to the CubeCut Discord: *⋮ → Join the Discord*, or tap the line at the bottom of the screen. If you do report something, include:
 - the exact error text, or the `FATAL EXCEPTION` block from Logcat;
 - a screenshot of the editor after *Find solves*;
 - for a wrong time, the expected vs actual time and its timestamp in the video;

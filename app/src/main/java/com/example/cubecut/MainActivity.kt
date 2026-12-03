@@ -164,6 +164,11 @@ private const val ADDED_FLASH_OFF_MS = 350
 const val AUTHOR_NAME = "DadCuber"
 const val AUTHOR_FIND_ME = "Find me on TikTok, Instagram and Facebook: DadCuber"
 
+// (4.0, owner 2026-12-03) The CubeCut Discord, for help, ideas and bug reports: the About window, the Gallery's ⋮ menu and the credit
+// line lead there. The phone's Discord app or browser opens it (openLink); CubeCut itself stays offline (ADR-0021). An invite that
+// never expires (owner): a new one needs an app update.
+const val DISCORD_URL = "https://discord.gg/uW4HayEcjh"
+
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)

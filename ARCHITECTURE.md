@@ -78,7 +78,7 @@ stateDiagram-v2
   Editor --> SessionsTab: Gallery button / Back (flashFootage)
   Editor --> ClipViewer: View on a card (ui.openClip)
 ```
-The Gallery and Editor both open `AboutDialog` from the credit line. The Gallery's ⋮ menu opens Settings, Sort, Filter and Recently deleted. Each dialog is a boolean or nullable "target" flag in the screen that owns it.
+The Gallery and Editor both open `AboutDialog` from the credit line (`AuthorCreditLine`, which also says *Join the Discord ›*). The Gallery's ⋮ menu opens Settings, Sort, Filter and Recently deleted, and *Join the Discord* (`openLink(DISCORD_URL)`, [ADR-0021](docs/adr/0021-link-out-to-the-discord.md)). Each dialog is a boolean or nullable "target" flag in the screen that owns it.
 
 ## Data flow
 

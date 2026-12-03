@@ -34,7 +34,7 @@ These are the 7 permissions in the merged debug manifest (`processDebugManifest`
 | `WAKE_LOCK` | app, Media3 | Since 4.0 the app's own: the queue keeps the processor awake while Find solves runs ([ADR-0019](adr/0019-keep-the-processor-awake-while-scanning.md)). Media3 declares it too, for playback |
 | `com.example.cubecut.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION` | AndroidX core | Internal signature permission for non-exported dynamic receivers |
 
-**No storage permission is needed.** Videos come from `OpenDocument` with a persisted read grant, and exports go through MediaStore. **There is no INTERNET permission**, by design ([ADR-0001](adr/0001-offline-classic-cv-no-ml.md)). After changing dependencies, check the merged manifest with `./gradlew :app:processDebugManifest` and inspect `app/build/intermediates/merged_manifest/debug/`.
+**No storage permission is needed.** Videos come from `OpenDocument` with a persisted read grant, and exports go through MediaStore. **There is no INTERNET permission**, by design ([ADR-0001](adr/0001-offline-classic-cv-no-ml.md)). The Discord link is handed to another app with `ACTION_VIEW` and needs no permission ([ADR-0021](adr/0021-link-out-to-the-discord.md)). After changing dependencies, check the merged manifest with `./gradlew :app:processDebugManifest` and inspect `app/build/intermediates/merged_manifest/debug/`.
 
 ## Manifest choices
 

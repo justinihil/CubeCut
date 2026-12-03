@@ -18,6 +18,7 @@ package com.example.cubecut
 
 import android.app.Activity
 import android.Manifest
+import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.Context
 import android.content.Intent
@@ -1425,6 +1426,8 @@ private fun ActiveFilterChip(label: String, onClear: () -> Unit) {
 /** The About window (author credit and licence notice; the licence needs this to stay in the app, see NOTICE.md). */
 @Composable
 fun AboutDialog(onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    var noApp by remember { mutableStateOf(false) }      // (4.0) no app on the phone opens the Discord link
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {
@@ -1450,6 +1453,17 @@ fun AboutDialog(onDismiss: () -> Unit) {
                 Text("Created by $AUTHOR_NAME", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.height(2.dp))
                 Text(AUTHOR_FIND_ME, style = MaterialTheme.typography.titleMedium)
+                // (4.0, owner 2026-12-03) help, ideas and bug reports: the CubeCut Discord (ADR-0021)
+                Spacer(Modifier.height(10.dp))
+                OutlinedButton(onClick = { noApp = !openLink(context, DISCORD_URL) }, modifier = Modifier.fillMaxWidth()) {
+                    Text("Join the Discord ›")
+                }
+                Text(
+                    if (noApp) "No app here opens it. Type ${DISCORD_URL.removePrefix("https://")} into a browser."
+                    else "Help, ideas and bug reports.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
                 Spacer(Modifier.height(12.dp))
                 Text(
                     "Cuts a session video into one clip per solve by reading the timer. " +
@@ -1475,19 +1489,36 @@ fun AboutDialog(onDismiss: () -> Unit) {
     )
 }
 
-/** The author credit: one small line, tap it to open the About window. */
+/**
+ * The author credit: one small line, tap it to open the About window. (4.0, owner 2026-12-03) It also says *Join the Discord ›* (the
+ * About window has the button), with a thin outline around it and the arrow so it reads as something to tap, in its own colours.
+ */
 @Composable
 fun AuthorCreditLine(onClick: () -> Unit) {
-    Text(
-        "CubeCut by $AUTHOR_NAME",
-        style = MaterialTheme.typography.labelSmall,
-        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
-        textAlign = TextAlign.Center,
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(top = 4.dp, bottom = 2.dp)
-    )
+    Box(Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 2.dp), contentAlignment = Alignment.Center) {
+        Text(
+            "CubeCut by $AUTHOR_NAME  ·  Join the Discord ›",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
+            textAlign = TextAlign.Center,
+            modifier = Modifier
+                .clip(RoundedCornerShape(50))
+                .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f), RoundedCornerShape(50))
+                .clickable(onClick = onClick)
+                .padding(horizontal = 14.dp, vertical = 6.dp)
+        )
+    }
+}
+
+/**
+ * (4.0) Opens [url] in the app that handles it (Discord, a browser): CubeCut hands it over and goes online for nothing itself, so it
+ * needs no INTERNET permission (ADR-0021). False when no app on the phone can open it.
+ */
+fun openLink(context: Context, url: String): Boolean = try {
+    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+    true
+} catch (e: ActivityNotFoundException) {
+    false
 }
 
 // ---------------------------------------------------------------------------------------
@@ -2407,6 +2438,16 @@ fun GalleryScreen(ui: GalleryUiState, onOpenEditor: (EditorRequest) -> Unit) {
                             onClick = { showMore = false; showBackup = true }
                         )
                         DropdownMenuItem(text = { Text("Settings") }, onClick = { showMore = false; showSettings = true })
+                        // (4.0, owner 2026-12-03) help, ideas and bug reports (ADR-0021)
+                        DropdownMenuItem(
+                            text = { Text("Join the Discord") },
+                            onClick = {
+                                showMore = false
+                                if (!openLink(context, DISCORD_URL)) {
+                                    message = "No app here opens it. Type ${DISCORD_URL.removePrefix("https://")} into a browser."
+                                }
+                            }
+                        )
                     }
                 }
                 // (4.0) "How to film": the set-ups CubeCut reads well
