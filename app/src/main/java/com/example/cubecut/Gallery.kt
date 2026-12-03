@@ -1504,17 +1504,17 @@ fun AboutDialog(onDismiss: () -> Unit) {
  */
 @Composable
 fun AuthorCreditLine(onClick: () -> Unit) {
-    Box(Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 2.dp), contentAlignment = Alignment.Center) {
-        Text(
-            "CubeCut by $AUTHOR_NAME  ·  Join the Discord ›",
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
-            textAlign = TextAlign.Center,
-            modifier = Modifier
-                .clickable(onClick = onClick)
-                .padding(horizontal = 14.dp, vertical = 6.dp)
-        )
-    }
+    // (owner, 2026-12-03) the same size and room as the line before it had the Discord in it
+    Text(
+        "CubeCut by $AUTHOR_NAME  ·  Join the Discord ›",
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
+        textAlign = TextAlign.Center,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(top = 4.dp, bottom = 2.dp)
+    )
 }
 
 /**
