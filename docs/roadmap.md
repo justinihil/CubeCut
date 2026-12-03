@@ -239,6 +239,8 @@ Tabled for after 4.0. CubeCut works very well on the owner's videos; a rough try
 - Estimated cost (not measured): sound about 0.5 to 1 s per minute of video, motion 10 to 20 % on top of today's scan, colours a few frames per solve. Suggested order: times import, then a sound prototype on the competition clip.
 - **Planned (owner, 2026-11-28): the first test round after the speed work (4.0-S2) is other people's videos**, to see why they fail (timer kind, font, angle, covered). That decides whether better readers are enough or the signals above are needed.
 
+- **Home sessions with the timer held up after each solve** (owner, 2026-12-03: hold off, for a later build). Like a competition video, but several times in one session: after the usual search finds no running timer and the time at the end doesn't fit one solve, look back through the whole video for each time the camera is brought close and read the display there. Estimate from the owner's phone log (not measured): about 1½ to 3½ minutes more per 10 minutes of such a video (one pass to find the moments, about 5 s per minute of video; about 0.12 s per picture to read each one, a G4 about 3x more); other videos pay nothing. Needs a test video of 5 or 6 solves filmed that way.
+
 ## Deferred earlier (not planned)
 - Keep every export copy. Both delete buttons would then need to delete all copies.
 - A "too short" time check. Rejected, because some solvers get very short times.
