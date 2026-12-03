@@ -421,6 +421,8 @@ class GalleryUiState(private val prefs: SharedPreferences) {
     var skipSeconds by mutableStateOf(prefs.getInt("skip_seconds", 5).coerceIn(1, 60))
     var autoReplay by mutableStateOf(prefs.getBoolean("auto_replay", false))   // clips in the viewer start again when they end
     var swipeHintSeen by mutableStateOf(prefs.getBoolean("swipe_hint_seen", false))
+    // (4.0) "How to film" (FilmingGuide.kt) opens by itself once: on the first launch, and on the first launch after updating
+    var filmingGuideSeen by mutableStateOf(prefs.getBoolean("filming_guide_seen", false))
     var openClip by mutableStateOf<Pair<Long, Double>?>(null)     // (session id, stop time) of a clip to open as soon as the data has loaded
     var selecting by mutableStateOf(false)                        // choosing clips to export (long-press a clip, or a video's Export clips...)
     var selected by mutableStateOf<Set<String>>(emptySet())       // the chosen clips (their listKey)
@@ -521,6 +523,7 @@ class GalleryUiState(private val prefs: SharedPreferences) {
             .putInt("skip_seconds", skipSeconds)
             .putBoolean("auto_replay", autoReplay)
             .putBoolean("swipe_hint_seen", swipeHintSeen)
+            .putBoolean("filming_guide_seen", filmingGuideSeen)
             .apply()
     }
 }
@@ -1484,6 +1487,7 @@ fun GalleryScreen(ui: GalleryUiState, onOpenEditor: (EditorRequest) -> Unit) {
     var showAbout by remember { mutableStateOf(false) }
     var showSort by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
+    var showGuide by remember { mutableStateOf(false) }          // (4.0) "How to film", from the i next to Import video
     var showMore by remember { mutableStateOf(false) }
     var showTrash by remember { mutableStateOf(false) }                  // the "Recently deleted" window
     var showBackup by remember { mutableStateOf(false) }                 // (3.2-G) the "Backup and restore" window
@@ -2387,6 +2391,10 @@ fun GalleryScreen(ui: GalleryUiState, onOpenEditor: (EditorRequest) -> Unit) {
                         DropdownMenuItem(text = { Text("Settings") }, onClick = { showMore = false; showSettings = true })
                     }
                 }
+                // (4.0) "How to film": the set-ups CubeCut reads well
+                IconButton(onClick = { showGuide = true }, modifier = Modifier.size(40.dp).semantics { contentDescription = "How to film" }) {
+                    NoteSymbol(NoteKind.INFO)
+                }
                 Button(onClick = { relinkFor = null; importPicker.launch(arrayOf("video/*")) }) { Text("Import video") }
             }
 
@@ -3007,6 +3015,14 @@ fun GalleryScreen(ui: GalleryUiState, onOpenEditor: (EditorRequest) -> Unit) {
                 },
                 confirmButton = { }
             )
+        }
+
+        // ===== (4.0) how to film: by itself on the first launch, then from the i =====
+        if (showGuide || !ui.filmingGuideSeen) {
+            FilmingGuide(onDismiss = {
+                showGuide = false
+                if (!ui.filmingGuideSeen) { ui.filmingGuideSeen = true; ui.save() }
+            })
         }
 
         // ===== settings =====
@@ -5143,6 +5159,7 @@ fun ClipViewer(
                             PaddingHeading(modifier = Modifier.padding(top = 4.dp))
                             val (ownBefore, ownAfter) = padsOf(current)
                             val extra = if (isReadAtTheEnd(current.cut.note)) END_EXTRA_BEFORE else 0.0
+                            if (extra > 0.0 && !withScramble(current)) ShownLateNote(Modifier.padding(vertical = 4.dp))
                             PadEditor(
                                 footage.beforePad.toDouble(), footage.afterPad.toDouble(), ownBefore, ownAfter,
                                 extraBefore = extra,

@@ -467,6 +467,7 @@ fun EditorScreen(request: EditorRequest, onClose: (Long?, Double?) -> Unit) {
     // ---- the timer (3.3-C): Find solves finds it itself. What it has to ask, or that it found none ----
     var timerQuestion by remember { mutableStateOf<TimerQuestion?>(null) }
     var timerNotFound by remember { mutableStateOf(false) }
+    var showGuide by remember { mutableStateOf(false) }          // (4.0) "How to film", from "Couldn't find the timer"
 
     // ---- the video player ----
     val exoPlayer = remember {
@@ -1563,7 +1564,9 @@ fun EditorScreen(request: EditorRequest, onClose: (Long?, Double?) -> Unit) {
                         InfoNote(
                             kind = NoteKind.CHECK,
                             title = "Couldn't find the timer",
-                            text = "No number was seen that runs and then stops."
+                            text = "No number was seen that runs and then stops.",
+                            action = "How to film",
+                            onAction = { showGuide = true }
                         )
                         Spacer(Modifier.height(8.dp))
                         Text("What to try", style = MaterialTheme.typography.labelLarge)
@@ -1877,6 +1880,9 @@ fun EditorScreen(request: EditorRequest, onClose: (Long?, Double?) -> Unit) {
                 confirmButton = { }
             )
         }
+
+        // ===== (4.0) how to film, from "Couldn't find the timer" =====
+        if (showGuide) FilmingGuide(onDismiss = { showGuide = false })
 
         // ===== mark every check as looked at =====
         if (showClearChecks) {
@@ -2326,6 +2332,7 @@ fun EditorScreen(request: EditorRequest, onClose: (Long?, Double?) -> Unit) {
                         Spacer(Modifier.height(10.dp))
                         PaddingHeading("Padding for this clip", MaterialTheme.typography.titleSmall, bold = true)
                         val extra = if (isReadAtTheEnd(item.note)) END_EXTRA_BEFORE else 0.0
+                        if (extra > 0.0 && !item.includeScramble) ShownLateNote(Modifier.padding(vertical = 4.dp))
                         PadEditor(
                             beforePad.toDouble(), afterPad.toDouble(), pads.first, pads.second,
                             extraBefore = extra,

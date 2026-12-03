@@ -18,7 +18,7 @@ flowchart TB
     MA["MainActivity.kt<br/>AppRoot · EditorScreen"]
     GA["Gallery.kt<br/>GalleryScreen · ClipViewer · GalleryUiState"]
     TL["Timeline.kt"]
-    NT["Notes.kt · Theme.kt"]
+    NT["Notes.kt · Theme.kt · FilmingGuide.kt"]
   end
   subgraph Domain["Pure logic (no Android UI)"]
     TF["SolidDigits.kt · TimerFinder.kt · FinderScan.kt · HeldFinder.kt · HeldScan.kt · EndDisplay.kt<br/>find, learn, scan"]
@@ -175,6 +175,7 @@ Clips are never stored. Editor, Gallery and export all call `computeClips` on th
 | Timeline drawing, markers, taps | `Timeline.kt` (`onSeek`, `onPick`, `ClipBar`, `CROWDED_DP` / `ROOMY_DP`) |
 | Thumbnails and the Edit window's frame picture | `ThumbCache` (`Thumbnails.kt`): `get`, `peek`, `frame`, `timerFrame` (zoomed onto the timer) |
 | Notes, info buttons, message colours | `Notes.kt` (`InfoNote`, `InfoButton`, `kindOfMessage`) |
+| *How to film* and its drawings; the competition caveat | `FilmingGuide.kt` (`FilmingGuide`, `ShownLateNote`); opened by `GalleryUiState.filmingGuideSeen` (first launch) and `showGuide` in `GalleryScreen` (the ⓘ) and `EditorScreen` (*Couldn't find the timer*) |
 | Colours, dark mode | `Theme.kt` (`CubeCutTheme`, `AppColors`, `ThemeMode`) |
 | Background notification during Find solves | `AnalysisService.kt`, started and stopped by `AnalysisQueue` |
 | Ticking several videos (Sessions tab) | `GalleryUiState.selectingVideos` / `selectedVideos`, `toggleVideo`, `startVideoSelection`; `askDeleteVideos` → `startVideoTrash` (one `createTrashRequest`, `PendingTrash.videos`); `forgettingMany`. A busy video can't be ticked |

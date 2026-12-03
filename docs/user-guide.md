@@ -2,6 +2,8 @@
 
 How to cut a session (version 3.x), what to expect, and what to try when something goes wrong. For what has been tested and what hasn't, see the [README](../README.md#tested-setup).
 
+**Before you film:** tap the ⓘ next to *Import video* (*How to film*) for the three set-ups CubeCut reads well: a timer app on a screen, a timer on the desk, a competition solve. It opens by itself the first time you start CubeCut.
+
 ## Cutting a session
 
 1. **Import** one or more videos with *Import video* in the Gallery. Each new video goes to the **Sessions** tab, and CubeCut starts *Find solves* on it by itself, one video after another. If you pick **one** video CubeCut has seen before, it says *Imported before*: **Open saved** opens it in the editor, **Cancel** leaves things as they were. When you pick several, the ones seen before are skipped and counted. Set its event later, with *Set tags…* or the video's ⋮ menu.
@@ -32,7 +34,7 @@ If the timer can't be read, nothing is blocked. You can always add solves by han
 
 A video of one solve (a competition attempt, for example) is imported like any other. CubeCut finds its solve and cuts it like any solve, so its clip is exported as a copy, and a penalty renames that copy. To save space, delete the original afterwards (*Delete video*: the clip keeps playing from the copy). If its timer isn't found, add the solve by hand in the editor.
 
-**Competition videos.** After the solve, pick up the phone and hold it over the Stackmat's display for a second or two before you stop recording. CubeCut reads the time there and lists the solve. If it read two different times, it takes the longer one and marks the solve to check. The clip ends on the display, and starts 4 s earlier than your padding so it holds the whole solve; if you leave the scramble out, look at it once. Show the timer as soon as you can after the solve. The video's place is set to *Competition* if you hadn't set one. Showed it late (you signed the score sheet first)? Before you export, check the clip starts before the solve; if not, give it more padding before, with *Up to the start of the video*, or include the scramble.
+**Competition videos.** After the solve, pick up the phone and hold it over the Stackmat's display for a second or two before you stop recording. CubeCut reads the time there and lists the solve. If it read two different times, it takes the longer one and marks the solve to check. The clip ends on the display, and starts 4 s earlier than your padding so it holds the whole solve; if you leave the scramble out, look at it once. Show the timer as soon as you can after the solve. The video's place is set to *Competition* if you hadn't set one. Showed it late (you signed the score sheet first)? Before you export, check the clip starts before the solve; if not, give it more padding before, with *Up to the start of the video*, or include the scramble. While the scramble is left out, the viewer and the Edit window say *Signed the sheet first?* over the padding.
 
 The **Sessions** tab's switch shows **All**, **Sessions** or **Single solves** (every video with one solve). The Clips tab's *Filter* switches single solves on or off together.
 
