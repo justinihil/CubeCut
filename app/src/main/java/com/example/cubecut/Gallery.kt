@@ -243,6 +243,9 @@ private const val SKIP_HINT_MS = 700L
  */
 private const val START_ASK_DELAY_MS = 2500L
 
+/** Viewer: while choosing clips to export, the start question sits this far lower, under the corner's tick (42 dp) and scramble (about 32 dp). */
+private val START_ASK_BELOW_TICK = 90.dp
+
 // tag colours on top of pictures: fixed on purpose (a picture looks the same in light and dark mode); everything on a plain
 // background takes its colours from Theme.kt instead
 private val AMBER = Color(0xFFFFB74D)
@@ -4459,10 +4462,11 @@ fun ClipViewer(
      * time was shown (a timer shown late makes the clip start late), only while its clip leaves the scramble out and until it is answered:
      * *Yes* marks it as checked (saved, like *It's fine*: a re-scan then leaves it alone), and giving the clip its own padding ends it too.
      * *No* says how to fix it. Not for a solve that needs a check for another reason, since *Yes* would wave that away as well (the
-     * sheet's ShownLateNote still asks); not while clips are being chosen for an export (the corner holds the tick and the scramble).
+     * sheet's ShownLateNote still asks). Also while clips are being chosen for an export (owner: they should know before they export),
+     * then below the corner's tick and scramble ([START_ASK_BELOW_TICK]).
      */
     val asksStart = editable && !footage.isSingle && isReadAtTheEnd(current.cut.note) && !withScramble(current) && !current.needsCheck &&
-        !current.cut.reviewed && checkedNow[current.listKey] != true && padsOf(current).first == null && selection == null
+        !current.cut.reviewed && checkedNow[current.listKey] != true && padsOf(current).first == null
     LaunchedEffect(current.listKey, renderedKey == current.listKey) {
         startAskDue = false
         if (renderedKey == current.listKey) {
@@ -4972,7 +4976,10 @@ fun ClipViewer(
                 Modifier
                     .fillMaxWidth()
                     .systemBarsPadding()
-                    .padding(top = if (controlsVisible) 56.dp else 8.dp, start = 10.dp, end = 10.dp)
+                    .padding(
+                        top = (if (controlsVisible) 56.dp else 8.dp) + (if (selection != null) START_ASK_BELOW_TICK else 0.dp),
+                        start = 10.dp, end = 10.dp
+                    )
                     .background(Color(0xDD000000), RoundedCornerShape(12.dp))
                     .padding(12.dp)
             ) {
