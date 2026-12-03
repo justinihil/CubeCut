@@ -147,6 +147,10 @@ import kotlinx.coroutines.withContext
 // should a new cut include the part before the solve (the scramble)? true = clip runs from the previous clip's end
 const val DEFAULT_INCLUDE_SCRAMBLE = true
 
+// (4.0, owner 2026-12-03) The scan can be wrong: said where its results are, small, under the editor's last solve and in the Solve
+// cards' ⓘ. (How to film has a shorter line of its own.)
+private const val SCAN_MISTAKES = "CubeCut can miss a solve or misread a time. Some timers aren't read."
+
 // (3.1) a solve added by hand: its card blinks this many times (each blink on + off, in ms) so the eye finds it.
 // More or slower blinks are easier to notice but keep the list busy longer (3 x 600 ms = under 2 s)
 private const val ADDED_FLASH_BLINKS = 3
@@ -1659,7 +1663,8 @@ fun EditorScreen(request: EditorRequest, onClose: (Long?, Double?) -> Unit) {
                                 "Check: needs a look. Fix it, or tap It's fine.",
                                 "Only solves to check: fixed solves stay, marked ✓, until you switch it off.",
                                 "Maybe a missed solve? Go there, find the final time, tap Add a missed solve.",
-                                "To export, choose clips in the Gallery."
+                                "To export, choose clips in the Gallery.",
+                                SCAN_MISTAKES
                             )
                         )
                     }
@@ -1847,6 +1852,12 @@ fun EditorScreen(request: EditorRequest, onClose: (Long?, Double?) -> Unit) {
                             style = MaterialTheme.typography.bodySmall
                         )
                     }
+                    Text(
+                        SCAN_MISTAKES,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 6.dp)
+                    )
                 }
             }
 

@@ -205,7 +205,7 @@ fun FilmingGuide(onDismiss: () -> Unit) {
                     }
                 }
                 HorizontalDivider()
-                Row(Modifier.fillMaxWidth().padding(start = 22.dp, end = 14.dp, top = 8.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.fillMaxWidth().padding(start = 22.dp, end = 14.dp, top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                         for (i in GUIDE_PAGES.indices) {
                             val on = i == pager.currentPage
@@ -224,6 +224,13 @@ fun FilmingGuide(onDismiss: () -> Unit) {
                         Text(if (last) "Got it" else "Next")
                     }
                 }
+                // (owner, 2026-12-03) the same on every page: a good set-up helps, it doesn't promise
+                Text(
+                    "CubeCut can still miss or misread a solve.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(start = 22.dp, end = 22.dp, top = 2.dp, bottom = 12.dp)
+                )
             }
         }
     }
@@ -232,15 +239,14 @@ fun FilmingGuide(onDismiss: () -> Unit) {
 /**
  * (4.0, owner 2026-12-03: the competition caveats show where they apply, not in the guide) Over the padding of a solve read from a
  * timer held up at the end ([isReadAtTheEnd]) whose clip leaves the scramble out: its cut is where the time was shown, so a timer
- * shown late (the score sheet signed first) makes the clip start after the solve did. With the scramble the clip starts at 0:00.
+ * shown late makes the clip start after the solve did. With the scramble the clip starts at 0:00. Asked as a question, without a
+ * reason (owner: signing the score sheet, celebrating, anything). The viewer also asks it over the video (`ClipViewer`, asksStart).
  */
+const val START_QUESTION = "Did the clip start before your solve?"
+
 @Composable
 fun ShownLateNote(modifier: Modifier = Modifier) {
-    InfoNote(
-        title = "Signed the sheet first?",
-        text = "The clip may start late. Watch its start; add padding before if needed.",
-        modifier = modifier
-    )
+    InfoNote(title = START_QUESTION, text = "If not, add padding before.", modifier = modifier)
 }
 
 /** The green tick in front of each line. */

@@ -16,7 +16,8 @@ The saved data is upgraded to database v13 on first start.
 
 ### Added
 - **How to film:** the set-ups CubeCut reads well (a timer app on a screen, a timer on the desk, a competition solve), each with a short animation. It opens by itself the first time you start CubeCut; after that, tap the ⓘ next to *Import video*, or *How to film* under *Couldn't find the timer* in the editor.
-- A competition solve whose clip leaves the scramble out says **Signed the sheet first?** over its padding, in the viewer and the editor's Edit window: the clip may start late.
+- A competition solve whose clip leaves the scramble out asks **Did the clip start before your solve?** over the video when you view it, until you answer (*Yes*, or *No* to go to the padding). The padding in the viewer and the editor's Edit window asks it too.
+- A small line under the editor's solves, in its *Solve cards* ⓘ and in *How to film*: CubeCut can miss a solve or misread a time.
 - **Competition videos:** when the timer is only shown at the end (you pick up the phone and hold it over the Stackmat after the solve), *Find solves* reads the time there first and lists the solve; its clip ends on the display and starts 4 s earlier than your padding, and the video's place becomes *Competition* if you hadn't set one.
 - **Import several videos at once.** Each new video goes to the Sessions tab and *Find solves* starts on it by itself, one after another. Videos imported before are skipped and counted (with one video, *Imported before* asks as before).
 - **Progress panel** above the tabs: one slim line for what is left ("1 scanning, 3 waiting · 34%", also in the notification), each video's own bar on its card; *Cancel all*, and *Scan again* for a cancelled video; tap it for every video and how it ended, with *Choose* (which number is the timer), *Add by hand* (timer not found), *Open* and *Cancel*. Results stay until *Clear finished*.

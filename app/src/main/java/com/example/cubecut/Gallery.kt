@@ -34,14 +34,21 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.border
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -229,6 +236,12 @@ private const val SKIP_STREAK_MS = 700L
 
 /** Viewer: how long the "−5 s" hint stays after the last double-tap skip. */
 private const val SKIP_HINT_MS = 700L
+
+/**
+ * Viewer: (4.0) "Did the clip start before your solve?" comes this long after the clip's first picture, so its start has been seen. Sooner
+ * covers the start while it plays; later and a short look at the clip misses the question.
+ */
+private const val START_ASK_DELAY_MS = 2500L
 
 // tag colours on top of pictures: fixed on purpose (a picture looks the same in light and dark mode); everything on a plain
 // background takes its colours from Theme.kt instead
@@ -4375,6 +4388,9 @@ fun ClipViewer(
     var confirmNotSolve by remember { mutableStateOf(false) }   // (4.0) the warning before Not a solve deletes the solve
     var loadingKey by remember { mutableStateOf("") }            // the clip that was last handed to the player
     var renderedKey by remember { mutableStateOf("") }           // the clip whose first picture the player has drawn
+    val startNo = remember { mutableStateMapOf<String, Boolean>() }   // (4.0) clips answered No to START_QUESTION here (see asksStart)
+    var startAskDue by remember { mutableStateOf(false) }       // ...and whether the clip on screen has played long enough to ask it
+    val padsAt = remember { BringIntoViewRequester() }          // ...the padding in the sheet, for the No answer's Show padding
 
     fun withScramble(c: GalleryClip): Boolean = scrambleOv[c.listKey] ?: c.cut.includeScramble
     /** (3.2-B) The clip's own event tag, with a change made here. */
@@ -4438,6 +4454,22 @@ fun ClipViewer(
     val playsExport = current.exportOnly && current.exported != null          // the video is gone: play the exported file instead
     val editable = sourceOk && !current.exportOnly && current.index >= 0
     val playable = playsExport || editable
+    /**
+     * (4.0, owner 2026-12-03) Ask START_QUESTION over the video? For a solve read from a timer held up at the end, whose cut is where the
+     * time was shown (a timer shown late makes the clip start late), only while its clip leaves the scramble out and until it is answered:
+     * *Yes* marks it as checked (saved, like *It's fine*: a re-scan then leaves it alone), and giving the clip its own padding ends it too.
+     * *No* says how to fix it. Not for a solve that needs a check for another reason, since *Yes* would wave that away as well (the
+     * sheet's ShownLateNote still asks); not while clips are being chosen for an export (the corner holds the tick and the scramble).
+     */
+    val asksStart = editable && !footage.isSingle && isReadAtTheEnd(current.cut.note) && !withScramble(current) && !current.needsCheck &&
+        !current.cut.reviewed && checkedNow[current.listKey] != true && padsOf(current).first == null && selection == null
+    LaunchedEffect(current.listKey, renderedKey == current.listKey) {
+        startAskDue = false
+        if (renderedKey == current.listKey) {
+            delay(START_ASK_DELAY_MS)
+            startAskDue = true
+        }
+    }
 
     val window: Pair<Double, Double>? = remember(current.listKey, overrideVersion, allClips, sourceOk) {
         if (editable) clipWindow(current, cutsFor(current)) else null
@@ -4929,6 +4961,55 @@ fun ClipViewer(
             }
         }
 
+        // ===== (4.0) a clip whose start is a guess from when the time was shown: did it start before the solve? (see asksStart) =====
+        AnimatedVisibility(
+            visible = asksStart && startAskDue && sheetP < 0.5f,
+            enter = fadeIn() + slideInVertically { -it / 2 },
+            exit = fadeOut(),
+            modifier = Modifier.align(Alignment.TopCenter)
+        ) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .systemBarsPadding()
+                    .padding(top = if (controlsVisible) 56.dp else 8.dp, start = 10.dp, end = 10.dp)
+                    .background(Color(0xDD000000), RoundedCornerShape(12.dp))
+                    .padding(12.dp)
+            ) {
+                if (startNo[current.listKey] != true) {
+                    Text(START_QUESTION, color = Color.White, style = MaterialTheme.typography.titleSmall)
+                    Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(onClick = {
+                            val c = current
+                            checkedNow[c.listKey] = true
+                            scope.launch {
+                                withContext(Dispatchers.IO) {
+                                    try {
+                                        SessionStore.markCutReviewed(context, c.footage.id, c.cut.stopSec)
+                                    } catch (e: CancellationException) {
+                                        throw e
+                                    } catch (e: Exception) { }
+                                }
+                            }
+                        }) { Text("Yes") }
+                        OutlinedButton(
+                            onClick = { startNo[current.listKey] = true },
+                            border = BorderStroke(1.dp, Color(0x99FFFFFF))
+                        ) { Text("No", color = Color.White) }
+                    }
+                } else {
+                    Text("Add padding before until the start is in.", color = Color.White, style = MaterialTheme.typography.bodyMedium)
+                    Button(
+                        onClick = {
+                            setSheet(true)
+                            scope.launch { padsAt.bringIntoView() }
+                        },
+                        modifier = Modifier.padding(top = 8.dp)
+                    ) { Text("Show padding") }
+                }
+            }
+        }
+
         if (showHint && sheetP < 0.05f && !controlsVisible) {
             SwipeUpHint(Modifier.align(Alignment.Center).padding(top = 120.dp))
         }
@@ -5156,15 +5237,18 @@ fun ClipViewer(
                                 Switch(checked = withScramble(current), onCheckedChange = { setScramble(current, it) })
                             }
                             // (3.2-D) this clip's own padding ("buffers" in the code; a single solve has its trim instead)
-                            PaddingHeading(modifier = Modifier.padding(top = 4.dp))
-                            val (ownBefore, ownAfter) = padsOf(current)
-                            val extra = if (isReadAtTheEnd(current.cut.note)) END_EXTRA_BEFORE else 0.0
-                            if (extra > 0.0 && !withScramble(current)) ShownLateNote(Modifier.padding(vertical = 4.dp))
-                            PadEditor(
-                                footage.beforePad.toDouble(), footage.afterPad.toDouble(), ownBefore, ownAfter,
-                                extraBefore = extra,
-                                roomBefore = roomBefore(current.cut.stopSec, timeOf(current), extra)       // (4.0) "Up to the start of the video"
-                            ) { b, a -> setPads(current, b, a) }
+                            // (4.0) brought into view by the start question's Show padding
+                            Column(Modifier.bringIntoViewRequester(padsAt)) {
+                                PaddingHeading(modifier = Modifier.padding(top = 4.dp))
+                                val (ownBefore, ownAfter) = padsOf(current)
+                                val extra = if (isReadAtTheEnd(current.cut.note)) END_EXTRA_BEFORE else 0.0
+                                if (extra > 0.0 && !withScramble(current)) ShownLateNote(Modifier.padding(vertical = 4.dp))
+                                PadEditor(
+                                    footage.beforePad.toDouble(), footage.afterPad.toDouble(), ownBefore, ownAfter,
+                                    extraBefore = extra,
+                                    roomBefore = roomBefore(current.cut.stopSec, timeOf(current), extra)       // (4.0) "Up to the start of the video"
+                                ) { b, a -> setPads(current, b, a) }
+                            }
                         } else if (wholeFile) {
                             Text("The whole video file is the clip. Tap Edit above to trim it.", style = MaterialTheme.typography.bodySmall)
                         } else {
