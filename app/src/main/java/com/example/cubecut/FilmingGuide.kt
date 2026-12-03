@@ -244,6 +244,14 @@ fun FilmingGuide(onDismiss: () -> Unit) {
  */
 const val START_QUESTION = "Did the clip start before your solve?"
 
+/**
+ * (4.0, owner 2026-12-03) Is it still open whether this clip starts before its solve? A time read from a timer held up at the end
+ * ([isReadAtTheEnd]), the scramble left out (with it the clip starts at 0:00), not answered *Yes* to [START_QUESTION] ([CutItem.reviewed])
+ * and no padding of its own ([CutItem.beforePad]: giving it some is the fix). The viewer asks over the video (`ClipViewer`, asksStart);
+ * *Export N clips?* counts such clips and offers *Watch them*.
+ */
+fun mayStartLate(cut: CutItem): Boolean = isReadAtTheEnd(cut.note) && !cut.includeScramble && !cut.reviewed && cut.beforePad == null
+
 @Composable
 fun ShownLateNote(modifier: Modifier = Modifier) {
     InfoNote(title = START_QUESTION, text = "If not, add padding before.", modifier = modifier)

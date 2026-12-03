@@ -434,6 +434,7 @@ class GalleryUiState(private val prefs: SharedPreferences) {
     var refresh by mutableStateOf(0)                              // add 1 to load the data again
     var detail by mutableStateOf<GalleryClip?>(null)              // the clip the viewer was opened on (null = viewer closed)
     var detailList by mutableStateOf<List<GalleryClip>>(emptyList())   // the clips the viewer can swipe through, in the order shown
+    var detailAsksStart by mutableStateOf(false)                  // (4.0) the viewer was opened by Watch them (see ClipViewer)
     var skipSeconds by mutableStateOf(prefs.getInt("skip_seconds", 5).coerceIn(1, 60))
     var autoReplay by mutableStateOf(prefs.getBoolean("auto_replay", false))   // clips in the viewer start again when they end
     var swipeHintSeen by mutableStateOf(prefs.getBoolean("swipe_hint_seen", false))
@@ -482,9 +483,10 @@ class GalleryUiState(private val prefs: SharedPreferences) {
         (prefs.getString("hidden", "") ?: "").split(',').mapNotNull { it.toLongOrNull() }.toSet()
     )
 
-    /** Opens the viewer on [clip]; swiping left and right moves through [list]. */
-    fun openViewer(list: List<GalleryClip>, clip: GalleryClip) {
+    /** Opens the viewer on [clip]; swiping left and right moves through [list]. [asksStart]: from *Watch them* (see ClipViewer). */
+    fun openViewer(list: List<GalleryClip>, clip: GalleryClip, asksStart: Boolean = false) {
         detailList = list
+        detailAsksStart = asksStart
         detail = clip
     }
 
@@ -2896,6 +2898,7 @@ fun GalleryScreen(ui: GalleryUiState, onOpenEditor: (EditorRequest) -> Unit) {
                     }
                 },
                 batchRunning = batchDone >= 0,
+                asksWhileChoosing = ui.detailAsksStart,
                 onSolveDeleted = { c ->
                     ui.detail = null
                     ui.selected = ui.selected - c.listKey
@@ -2912,6 +2915,9 @@ fun GalleryScreen(ui: GalleryUiState, onOpenEditor: (EditorRequest) -> Unit) {
             val skippedN = d.clips.count { it.listKey in ui.selected && !exportable(it, d.openable) }   // (3.1-E) ticked, but only a file is left
             val again = chosen.count { it.exported != null }
             val fresh = chosen.filter { it.exported == null }
+            // (4.0, owner 2026-12-03) competition clips that may start after their solve: one warning here, and Watch them opens them one
+            // by one with the start question (the clips the viewer would ask about: not those that need a check for another reason)
+            val late = chosen.filter { !it.footage.isSingle && it.index >= 0 && !it.needsCheck && mayStartLate(it.cut) }
             // Nothing exported before: a plain "Export N clips?". Some exported before: the title says so, a note says what exporting
             // again does, and the choices are stacked buttons, the new clips only first.
             AlertDialog(
@@ -2927,6 +2933,13 @@ fun GalleryScreen(ui: GalleryUiState, onOpenEditor: (EditorRequest) -> Unit) {
                 },
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        if (late.isNotEmpty()) {
+                            InfoNote(
+                                kind = NoteKind.CHECK,
+                                text = "${clipsText(late.size, "competition clip")} may start after the solve. " +
+                                        if (late.size == 1) "Best to watch it before exporting." else "Best to watch each one before exporting."
+                            )
+                        }
                         if (again > 0) {
                             InfoNote(
                                 kind = NoteKind.CHECK,
@@ -2956,7 +2969,14 @@ fun GalleryScreen(ui: GalleryUiState, onOpenEditor: (EditorRequest) -> Unit) {
                                 Text(if (fresh.isEmpty()) "Export again" else "Export all ${chosen.size}, $again again")
                             }
                         }
-                        TextButton(onClick = { askExport = false }) { Text("Cancel") }
+                        Row {
+                            if (late.isNotEmpty()) {
+                                TextButton(onClick = { askExport = false; ui.openViewer(late, late.first(), asksStart = true) }) {
+                                    Text(if (late.size == 1) "Watch it" else "Watch them")
+                                }
+                            }
+                            TextButton(onClick = { askExport = false }) { Text("Cancel") }
+                        }
                     }
                 }
             )
@@ -4319,7 +4339,8 @@ fun ClipViewer(
     onForget: (Footage) -> Unit = { },                         // (3.2-F) a single solve's Forget
     onSeen: (GalleryClip) -> Unit = { },                       // (4.0-D) a clip was shown: its New badge goes
     batchRunning: Boolean = false,                             // (4.0) a batch export runs: no solve may be deleted meanwhile
-    onSolveDeleted: (GalleryClip) -> Unit = { }                // (4.0) Not a solve: the solve is gone, the viewer closes
+    onSolveDeleted: (GalleryClip) -> Unit = { },               // (4.0) Not a solve: the solve is gone, the viewer closes
+    asksWhileChoosing: Boolean = false                         // (4.0) opened by *Watch them*: the start question is asked while choosing too
 ) {
     if (list.isEmpty()) return
     val context = LocalContext.current
@@ -4462,11 +4483,17 @@ fun ClipViewer(
      * time was shown (a timer shown late makes the clip start late), only while its clip leaves the scramble out and until it is answered:
      * *Yes* marks it as checked (saved, like *It's fine*: a re-scan then leaves it alone), and giving the clip its own padding ends it too.
      * *No* says how to fix it. Not for a solve that needs a check for another reason, since *Yes* would wave that away as well (the
-     * sheet's ShownLateNote still asks). Also while clips are being chosen for an export (owner: they should know before they export),
-     * then below the corner's tick and scramble ([START_ASK_BELOW_TICK]).
+     * sheet's ShownLateNote still asks). While clips are being chosen for an export, only when the viewer was opened by *Watch them* of
+     * *Export N clips?* (owner: one warning there, not a card on every clip while ticking); then below the corner's tick and scramble
+     * ([START_ASK_BELOW_TICK]). Which clips: [mayStartLate], with the changes made here.
      */
-    val asksStart = editable && !footage.isSingle && isReadAtTheEnd(current.cut.note) && !withScramble(current) && !current.needsCheck &&
-        !current.cut.reviewed && checkedNow[current.listKey] != true && padsOf(current).first == null
+    val asksStart = editable && !footage.isSingle && !current.needsCheck && (selection == null || asksWhileChoosing) &&
+        mayStartLate(
+            current.cut.copy(
+                includeScramble = withScramble(current), beforePad = padsOf(current).first,
+                reviewed = current.cut.reviewed || checkedNow[current.listKey] == true
+            )
+        )
     LaunchedEffect(current.listKey, renderedKey == current.listKey) {
         startAskDue = false
         if (renderedKey == current.listKey) {
