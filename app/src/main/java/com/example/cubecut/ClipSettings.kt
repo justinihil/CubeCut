@@ -243,20 +243,21 @@ fun PadEditor(
 
 /**
  * (4.0) "It's fine": a cut that needs a check was looked at. The same amber outlined button in the editor's list and in the viewer
- * (owner, 2026-11-26), so it reads the same everywhere.
+ * (owner, 2026-11-26), so it reads the same everywhere. [enabled] false greys it out (the editor, while its video is scanned).
  */
 @Composable
-fun ItsFineButton(onClick: () -> Unit, modifier: androidx.compose.ui.Modifier = androidx.compose.ui.Modifier) {
+fun ItsFineButton(onClick: () -> Unit, modifier: androidx.compose.ui.Modifier = androidx.compose.ui.Modifier, enabled: Boolean = true) {
     val shape = androidx.compose.foundation.shape.RoundedCornerShape(16.dp)
+    val color = if (enabled) AppColors.check else AppColors.check.copy(alpha = 0.4f)
     Text(
         "\u2713  It's fine",
-        color = AppColors.check,
+        color = color,
         style = MaterialTheme.typography.labelLarge,
         fontWeight = FontWeight.SemiBold,
         modifier = modifier
             .clip(shape)
-            .border(1.dp, AppColors.check, shape)
-            .clickable(onClick = onClick)
+            .border(1.dp, color, shape)
+            .clickable(enabled = enabled, onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 4.dp)
     )
 }

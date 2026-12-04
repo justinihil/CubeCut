@@ -1388,7 +1388,8 @@ fun EditorScreen(request: EditorRequest, onClose: (Long?, Double?) -> Unit) {
                         style = MaterialTheme.typography.bodySmall,
                         modifier = Modifier.weight(1f)
                     )
-                    TextButton(onClick = { undoDelete() }) { Text("Undo") }
+                    // (4.0) not while this video is scanned: the list isn't saved then, and the scan's result replaces it
+                    TextButton(onClick = { undoDelete() }, enabled = !analyzing) { Text("Undo") }
                 }
             }
             val dismissedHint = undoHint
@@ -1649,7 +1650,7 @@ fun EditorScreen(request: EditorRequest, onClose: (Long?, Double?) -> Unit) {
                     // every check marked as looked at in one go (on its own line, apart from the filter switch)
                     val canClear = cuts.indices.count { needsCheck(it) && !cuts[it].reviewed }
                     if (canClear > 0) {
-                        OutlinedButton(onClick = { showClearChecks = true }) { Text("Mark all $canClear as checked") }
+                        OutlinedButton(onClick = { showClearChecks = true }, enabled = !analyzing) { Text("Mark all $canClear as checked") }
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
@@ -1777,9 +1778,14 @@ fun EditorScreen(request: EditorRequest, onClose: (Long?, Double?) -> Unit) {
                                                     cuts[index] = cuts[index].copy(includeScramble = !cuts[index].includeScramble, edited = true)
                                                 }
                                             }
+                                            // (4.0) locked while this video is scanned, like the rest of the row: a change made then
+                                            // isn't saved, and the scan's result replaces the list when it ends. Its pale background
+                                            // barely changes when off, so the text fades too.
                                             RowButton(
                                                 if (item.timeText.isEmpty()) "Add time" else "Edit",
-                                                MaterialTheme.colorScheme.surfaceContainerHighest, MaterialTheme.colorScheme.onSurface
+                                                MaterialTheme.colorScheme.surfaceContainerHighest,
+                                                MaterialTheme.colorScheme.onSurface.copy(alpha = if (analyzing) 0.38f else 1f),
+                                                enabled = !analyzing
                                             ) {
                                                 selectedCut = index
                                                 editIndex = index
@@ -1843,7 +1849,7 @@ fun EditorScreen(request: EditorRequest, onClose: (Long?, Double?) -> Unit) {
                                     // it was looked at and is fine: stop flagging it
                                     if (needsCheck(index) && !item.reviewed) {
                                         Spacer(Modifier.height(4.dp))
-                                        ItsFineButton(onClick = { checkCut(index) })
+                                        ItsFineButton(onClick = { checkCut(index) }, enabled = !analyzing)
                                     }
                                 }
                             }
