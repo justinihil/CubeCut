@@ -17,28 +17,102 @@
 package com.example.cubecut
 
 // ---------------------------------------------------------------------------------------
-// (3.2-B) Puzzle and type tags: what was solved (3x3, Megaminx...) and how (OH, relay...). Pure logic, no Android imports.
+// (3.2-B) Tags: what was solved. (4.0, owner 2026-11-30) The event (3x3, 3x3 OH, Relay...) is one tag: it was a puzzle and a solve
+// type, which kept 3x3 and 3x3 OH in one group and gave a relay only one puzzle. The event is stored in the `puzzle` columns; the
+// `category` columns are no longer used (eventOf converted them, schema version 13). Pure logic, no Android imports.
 // A video has a tag ("" = not tagged). A clip follows its video's tag unless the clip has its own:
 //   ""      = follows the video
-//   NO_TAG  = not tagged, even if the video is (the editor's "not this puzzle" untick)
+//   NO_TAG  = not tagged, even if the video is (the editor's "not this event" untick)
 //   a name  = its own tag (set in the Gallery)
-// A name from "Other" is stored as typed (cleaned by cleanTag), so any puzzle fits without a schema change.
+// A name from "Other" is stored as typed (cleaned by cleanTag), so any event fits without a schema change.
 // ---------------------------------------------------------------------------------------
 
-/** The puzzles offered as buttons, in this order (WCA puzzles plus FTO). Anything else is "Other" with a typed name. */
-val PUZZLES = listOf("3x3", "2x2", "4x4", "5x5", "6x6", "7x7", "Megaminx", "Pyraminx", "Skewb", "Square-1", "Clock", "FTO")
+/** (4.0) The events offered as buttons, in this order (owner, 2026-11-30). Anything else is "Other" with a typed name. */
+val EVENTS = listOf(
+    "3x3", "3x3 OH", "3x3 BLD", "2x2", "4x4", "5x5", "6x6", "7x7",
+    "Megaminx", "Pyraminx", "Skewb", "Square-1", "Clock", "FTO", "Relay", "PLL attack"
+)
 
-/** The types offered as buttons. Anything else is "Other" with a typed name. */
-val CATEGORIES = listOf("Normal", "OH", "BLD", "Relay", "PLL attack")
+/** The puzzles that have a logo (PuzzleIcons.kt). An event shows the logo of the puzzle it starts with (logoPuzzle). */
+val LOGO_PUZZLES = listOf("3x3", "2x2", "4x4", "5x5", "6x6", "7x7", "Megaminx", "Pyraminx", "Skewb", "Square-1", "Clock", "FTO")
 
-/** The plain type: left out of labels and file names, so a normal 3x3 solve is just "3x3". */
-const val NORMAL_CATEGORY = "Normal"
+/** Events of a 3x3 that don't start with "3x3" (logoPuzzle). */
+private val THREE_BY_THREE_EVENTS = listOf("PLL attack")
+
+/**
+ * The puzzle whose logo [event] shows: the one it starts with ("3x3 OH" and a typed "4x4 BLD" give the 4x4, as a whole word, any
+ * capitals), "3x3" for PLL attack, else "" (a plain cube: Relay, a typed name). "" for "" (not tagged).
+ */
+fun logoPuzzle(event: String): String {
+    if (event.isEmpty()) return ""
+    if (THREE_BY_THREE_EVENTS.any { it.equals(event, ignoreCase = true) }) return "3x3"
+    return LOGO_PUZZLES.firstOrNull { p -> event.equals(p, ignoreCase = true) || event.startsWith("$p ", ignoreCase = true) } ?: ""
+}
+
+/** The solve type before 4.0 that adds nothing to the event: a normal 3x3 solve is just "3x3". */
+private const val OLD_NORMAL_TYPE = "Normal"
+
+/**
+ * (4.0) The event of a puzzle and a solve type as stored before 4.0 (schema version 13 and old backups): "3x3" + "OH" gives "3x3 OH",
+ * "3x3" + "Normal" gives "3x3", "" + "OH" gives "OH", "" + "Normal" gives "" (it said nothing). A result that is one of [EVENTS] in
+ * other capitals becomes that entry. It isn't cut to the length of a typed name: nothing that was there is lost. [NO_TAG] stays as it is
+ * when both are it; with only one, the other one counts.
+ */
+fun eventOf(puzzle: String, type: String): String {
+    if (puzzle == NO_TAG && type == NO_TAG) return NO_TAG
+    val p = if (puzzle == NO_TAG) "" else puzzle.trim()
+    val t = if (type == NO_TAG || type.trim().equals(OLD_NORMAL_TYPE, ignoreCase = true)) "" else type.trim()
+    val joined = listOf(p, t).filter { it.isNotEmpty() }.joinToString(" ").replace(Regex("\\s+"), " ")
+    return EVENTS.firstOrNull { it.equals(joined, ignoreCase = true) } ?: joined
+}
+
+/**
+ * (4.0) A clip's own event as stored, from the puzzle and solve type stored before 4.0: the clip's own ([ownPuzzle], [ownType]: ""
+ * follows the video, NO_TAG not tagged) and its video's ([videoPuzzle], [videoType]). What the clip showed stays what it shows.
+ */
+fun clipEventOf(ownPuzzle: String, ownType: String, videoPuzzle: String, videoType: String): String {
+    val video = eventOf(videoPuzzle, videoType)
+    val shown = eventOf(resolveTag(ownPuzzle, videoPuzzle), resolveTag(ownType, videoType))
+    return normalizeClipTag(if (shown.isEmpty()) NO_TAG else shown, video)
+}
+
+/** (4.0-F) Where a video was filmed (owner, 2026-11-26). Fixed choices; "Other" is one of them, not a typed name. */
+val PLACES = listOf("Home", "Competition", "Other")
+
+/** (4.0-L) The place a video gets when its timer was held up to the camera at the end (AnalysisQueue). */
+const val COMPETITION = "Competition"
+
+/**
+ * (4.0-F) Every kind of tag, in the order the tag window shows them. Each says:
+ * - [label]: its name in the app;
+ * - [clipMayDiffer]: a clip can have its own (else only the video has one; the clip follows it);
+ * - [askOnImport]: asked when one video is imported (several videos ask nothing, owner 2026-11-26);
+ * - [typedNames]: names can be typed (Other / New); else only the fixed [fixed] choices.
+ * The choices are [fixed], and for typed kinds also the names already used ([TagKind.CUBE]: your own list of cube models, typed once,
+ * then picked). A new kind is one entry here, plus its columns in SessionStore (footage, and cuts if [clipMayDiffer]), Backup, the
+ * Gallery filter and [withUserFieldsOf].
+ */
+enum class TagKind(val label: String, val fixed: List<String>, val clipMayDiffer: Boolean, val askOnImport: Boolean, val typedNames: Boolean) {
+    EVENT("Event", EVENTS, true, true, true),                  // (4.0) was Puzzle and Solve type (owner, 2026-11-30)
+    CUBE("Cube", emptyList(), true, true, true),
+    PLACE("Place", PLACES, false, true, false);
+
+    companion object {
+        /** The kinds a clip's own tag window shows. */
+        val forClips: List<TagKind> get() = entries.filter { it.clipMayDiffer }
+    }
+}
 
 /**
  * A clip's own tag that means "not tagged, even though the video is". Never shown, never typed (cleanTag turns a typed "-" into "").
- * Stored in `cuts.puzzle` / `cuts.category` only.
+ * Stored in `cuts.puzzle` (the event) and `cuts.cube` only.
  */
 const val NO_TAG = "-"
+
+/**
+ * (4.0) The line at the top of a clip's tag window: the place is the video's only, so it isn't there (the owner looked for it, 2026-11-27).
+ */
+const val CLIP_PLACE_NOTE = "Place is set per session: Sessions tab → Set tags."
 
 /** An "Other" name is cut to this many characters: long enough for "Mirror blocks 3x3", short enough for a file name. */
 private const val MAX_TAG_LENGTH = 24
@@ -58,15 +132,6 @@ fun cleanTag(text: String, known: List<String>): String {
     val t = text.replace(Regex("\\s+"), " ").trim().take(MAX_TAG_LENGTH).trim()
     if (t == NO_TAG) return ""
     return known.firstOrNull { it.equals(t, ignoreCase = true) } ?: t
-}
-
-/**
- * How a pair of resolved tags reads: "3x3 OH", "3x3" (Normal is left out), "Megaminx", "OH" (no puzzle), "" (not tagged).
- * Only a type of Normal with no puzzle shows as "Normal", so a tag never looks like nothing.
- */
-fun tagLabel(puzzle: String, category: String): String {
-    val shownCategory = if (category == NORMAL_CATEGORY && puzzle.isNotEmpty()) "" else category
-    return listOf(puzzle, shownCategory).filter { it.isNotEmpty() }.joinToString(" ")
 }
 
 /** The tags in use, in a fixed order: the [known] buttons first in their order, then typed names A-Z. "" (not tagged) is left out. */
@@ -91,9 +156,8 @@ fun applyTagChoice(own: String, choice: String?): String = choice ?: own
  */
 fun normalizeClipTag(own: String, video: String): String = if (resolveTag(own, video) == video) "" else own
 
-/** True if a clip with own tags ([ownPuzzle], [ownCategory]) shows the same as its video's tags. */
-fun followsVideoTags(ownPuzzle: String, ownCategory: String, videoPuzzle: String, videoCategory: String): Boolean =
-    normalizeClipTag(ownPuzzle, videoPuzzle) == "" && normalizeClipTag(ownCategory, videoCategory) == ""
+/** True if a clip with its own event [ownEvent] shows the same as its video's event [videoEvent]. */
+fun followsVideoTag(ownEvent: String, videoEvent: String): Boolean = normalizeClipTag(ownEvent, videoEvent) == ""
 
 /**
  * The video's tag when a tag window's choice covers all of its clips: "" (follow) and null keep [video] as it is, NO_TAG makes it

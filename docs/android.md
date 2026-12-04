@@ -9,8 +9,8 @@ The **sources of truth** are [app/build.gradle.kts](../app/build.gradle.kts), [g
 | `namespace` / `applicationId` | `com.example.cubecut` | Fine for sideloading. Google Play would refuse `com.example.*`, and changing it later installs as a separate app. TODO(owner): decide on a final id before any store release |
 | `minSdk` | 30 (Android 11) | MediaStore trash and scoped export need 11+. Android 7–10 code was removed ([ADR-0012](adr/0012-min-sdk-30-arm64-only.md)) |
 | `targetSdk` / `compileSdk` | 37 | Current platform |
-| `ndk.abiFilters` (debug and release) | `arm64-v8a` only | OpenCV's native libraries make up most of the APK size, so other ABIs are dropped. Debug too since 3.3 (66 MB instead of 190), so a debug APK can be sent to the phone. x86 emulators can't run it |
-| Release `optimization.enable` | `false` (R8 off) | OpenCV (JNI) and Media3 can break under shrinking. `app/src/main/keepRules/rules.keep` is the unchanged template and has no effect while R8 is off |
+| `ndk.abiFilters` (debug and release) | `arm64-v8a` only | Chosen because OpenCV's native libraries made up most of the APK. **Since 4.0-0 there is no OpenCV and no native library**, so the filter changes nothing; it stays until a decision to drop it ([ADR-0012](adr/0012-min-sdk-30-arm64-only.md)). Debug APK: 40 MB (66 MB with OpenCV) |
+| Release `optimization.enable` | `false` (R8 off) | Media3 can break under shrinking (OpenCV's JNI, the other reason, is gone since 4.0-0). `app/src/main/keepRules/rules.keep` is the unchanged template and has no effect while R8 is off |
 | Java target | 11 | Android Studio template default |
 | Gradle / AGP / Kotlin | Gradle 9.6.0 wrapper, AGP 9.4.1, Kotlin 2.2.10, JVM toolchain 25 (`gradle/gradle-daemon-jvm.properties`) | — |
 | Build types | `debug`, `release` (no flavors) | — |
@@ -31,16 +31,16 @@ These are the 7 permissions in the merged debug manifest (`processDebugManifest`
 | `FOREGROUND_SERVICE_DATA_SYNC` | app | The service type on Android 11–14, where `mediaProcessing` doesn't exist |
 | `POST_NOTIFICATIONS` | app | The progress and "finished" notifications on 13+. Asked the first time *Continue* is pressed on Find solves. If refused, the scan still runs |
 | `ACCESS_NETWORK_STATE` | Media3 | Library default. Kept on purpose; it does not allow internet access |
-| `WAKE_LOCK` | Media3 | Library default for playback. Kept on purpose |
+| `WAKE_LOCK` | app, Media3 | Since 4.0 the app's own: the queue keeps the processor awake while Find solves runs ([ADR-0019](adr/0019-keep-the-processor-awake-while-scanning.md)). Media3 declares it too, for playback |
 | `com.example.cubecut.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION` | AndroidX core | Internal signature permission for non-exported dynamic receivers |
 
-**No storage permission is needed.** Videos come from `OpenDocument` with a persisted read grant, and exports go through MediaStore. **There is no INTERNET permission**, by design ([ADR-0001](adr/0001-offline-classic-cv-no-ml.md)). After changing dependencies, check the merged manifest with `./gradlew :app:processDebugManifest` and inspect `app/build/intermediates/merged_manifest/debug/`.
+**No storage permission is needed.** Videos come from `OpenDocument` with a persisted read grant, and exports go through MediaStore. **There is no INTERNET permission**, by design ([ADR-0001](adr/0001-offline-classic-cv-no-ml.md)). The Discord link is handed to another app with `ACTION_VIEW` and needs no permission ([ADR-0021](adr/0021-link-out-to-the-discord.md)). After changing dependencies, check the merged manifest with `./gradlew :app:processDebugManifest` and inspect `app/build/intermediates/merged_manifest/debug/`.
 
 ## Manifest choices
 
 - **`allowBackup="false"` + `res/xml/data_extraction_rules.xml`** exclude every domain from cloud backup **and** device transfer. On 12+, `allowBackup` alone does not stop device transfer. The Gallery has its own backup file instead (*⋮ → Backup and restore*, `CreateDocument` / `OpenDocument` / `OpenMultipleDocuments`, no permission). See [ADR-0015](adr/0015-user-saved-backup-file.md), which supersedes [ADR-0009](adr/0009-no-backup-or-transfer.md).
 - **`screenOrientation="portrait"` + a long `configChanges` list** mean the activity is never recreated for rotation, dark-mode switches, font scale, density, locale or split screen. The app has no `rememberSaveable` or ViewModel, so a recreation would close the editor and kill a running scan or export. See [ADR-0010](adr/0010-portrait-lock-config-changes.md).
-- **`AnalysisService`** is `exported="false"` with `foregroundServiceType="dataSync|mediaProcessing"`. It picks the type at runtime by SDK level, returns `START_NOT_STICKY`, and stops itself in `onTimeout`. Android 15+ allows about 6 h per day. See [ADR-0011](adr/0011-foreground-service-for-notification-only.md).
+- **`AnalysisService`** is `exported="false"` with `foregroundServiceType="dataSync|mediaProcessing"`. It picks the type at runtime by SDK level, returns `START_NOT_STICKY`, and stops itself in `onTimeout`. Android 15+ allows about 6 h per day. The queue (`AnalysisQueue`) starts and stops it ([ADR-0018](adr/0018-app-wide-analysis-queue.md)); see also [ADR-0011](adr/0011-foreground-service-for-notification-only.md).
 - **`windowSoftInputMode="adjustResize"`.**
 - **Window background** comes from `res/values(-night)/themes.xml` and `colors.xml` (`window_background`), so dark mode never flashes white before Compose draws.
 - **`res/layout/video_player_view.xml`** is a `PlayerView` with `surface_type="texture_view"`. The editor inflates it because pinch zoom via `graphicsLayer` needs a TextureView, and a `PlayerView` created in code can't choose its surface type. **The build breaks if it is renamed.**

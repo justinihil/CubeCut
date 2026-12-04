@@ -26,7 +26,7 @@ class PuzzleIconsTest {
 
     @Test
     fun everyPuzzleAndOtherNames_drawInsideTheBox() {
-        for (p in PUZZLES + listOf("Mirror blocks", "x")) {
+        for (p in LOGO_PUZZLES + EVENTS + listOf("Mirror blocks", "x")) {
             val shapes = puzzleShapes(p)
             assertTrue(p, shapes.isNotEmpty())
             for (s in shapes) when (s) {

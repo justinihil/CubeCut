@@ -101,7 +101,7 @@ class RescanMergeTest {
 
     @Test
     fun notFoundAgain_leftoverOrAlreadyNoted_keepsItsNote() {
-        val leftoverNote = SolveAnalyzer.LEFTOVER_NOTE_START + " when the video began"
+        val leftoverNote = LEFTOVER_NOTE_START + " when the video began"
         val r = mergeRescan(listOf(cut(1.0, "8.000", note = leftoverNote, included = false), cut(30.0, "10.000", note = NOT_FOUND_AGAIN_NOTE)), emptyList(), emptyList())
         assertEquals(leftoverNote, r.cuts[0].note)
         assertEquals(NOT_FOUND_AGAIN_NOTE, r.cuts[1].note)
@@ -116,7 +116,7 @@ class RescanMergeTest {
     @Test
     fun editedCut_keepsEveryV7Field() {
         val mine = cut(30.0, "10.000", edited = true).copy(
-            puzzle = "3x3", category = "OH", plus2Count = 1, dnf = true, beforePad = 1.0, afterPad = 4.0, sharedOn = listOf("TikTok")
+            puzzle = "3x3 OH", plus2Count = 1, dnf = true, beforePad = 1.0, afterPad = 4.0, sharedOn = listOf("TikTok")
         )
         assertSame(mine, mergeRescan(listOf(mine), listOf(cut(30.1, "10.100")), emptyList()).cuts.single())
     }
@@ -125,14 +125,30 @@ class RescanMergeTest {
     fun untouchedMatch_takesTheScan_butCarriesUserOnlyFields() {
         // not marked edited (should never happen, but a re-scan must still not drop what only the user sets)
         val old = cut(30.0, "10.000").copy(
-            userNote = "n", puzzle = "2x2", category = "Relay", plus2Count = 2, dnf = true, beforePad = 0.5, afterPad = 1.5, sharedOn = listOf("X")
+            userNote = "n", puzzle = "2x2 Relay", plus2Count = 2, dnf = true, beforePad = 0.5, afterPad = 1.5, sharedOn = listOf("X")
         )
         val got = mergeRescan(listOf(old), listOf(cut(30.1, "10.100", note = "blurry")), emptyList()).cuts.single()
         assertEquals(30.1, got.stopSec, eps); assertEquals("10.100", got.timeText); assertEquals("blurry", got.note)
-        assertEquals("n", got.userNote); assertEquals("2x2", got.puzzle); assertEquals("Relay", got.category)
+        assertEquals("n", got.userNote); assertEquals("2x2 Relay", got.puzzle)
         assertEquals(2, got.plus2Count); assertTrue(got.dnf)
         assertEquals(0.5, got.beforePad!!, eps); assertEquals(1.5, got.afterPad!!, eps)
         assertEquals(listOf("X"), got.sharedOn)
+    }
+
+    @Test
+    fun rescan_keepsWhenAClipWasSeen_andANewSolveIsNew() {
+        // (4.0-D) a clip opened in the viewer stays seen after a re-scan; a solve the re-scan adds shows the New badge
+        val seen = cut(30.0, "10.000").copy(seenMs = 1234L)
+        val merged = mergeRescan(listOf(seen), listOf(cut(30.1, "10.100"), cut(90.0, "11.000")), emptyList()).cuts
+        assertEquals(1234L, merged.first { it.stopSec < 60 }.seenMs)
+        assertTrue(merged.first { it.stopSec > 60 }.isNew)
+    }
+
+    @Test
+    fun aCutYouChangedOrAdded_isNeverNew() {
+        assertTrue(cut(30.0, "10.000").isNew)
+        assertTrue(!cut(30.0, "10.000", edited = true).isNew)
+        assertTrue(!cut(30.0, "10.000").copy(seenMs = 1L).isNew)
     }
 
     @Test
@@ -194,9 +210,17 @@ class RescanMergeTest {
 
     @Test
     fun leftover_isIgnored() {
-        val leftover = cut(1.0, "8.000", note = SolveAnalyzer.LEFTOVER_NOTE_START + " when the video began", included = false)
+        val leftover = cut(1.0, "8.000", note = LEFTOVER_NOTE_START + " when the video began", included = false)
         val c = check(listOf(leftover, cut(4.0, "2.000")))
         assertTrue(c.warnings.isEmpty())
         assertTrue(c.noClip.isEmpty())
+    }
+
+    @Test
+    fun withoutLeftovers_dropsOnlyTheSwitchedOffLeftovers() {
+        // (4.0, owner 2026-11-27) a time already on the timer when the video began is never kept; a real solve with a note stays
+        val leftover = cut(1.0, "8.000", note = LEFTOVER_NOTE_START + " when the video began", included = false)
+        val real = cut(30.0, "10.000", note = "time not steady (read on 3 of 9 frames) - check it")
+        assertEquals(listOf(real), withoutLeftovers(listOf(leftover, real)))
     }
 }

@@ -112,7 +112,7 @@ class FinderScanTest {
         val found = scan { t -> if (t < 4) "15.55" else shown(t) }
         assertEquals("15.55", found[0].timeText)
         assertFalse(found[0].include)
-        assertTrue(found[0].note.startsWith(SolveAnalyzer.LEFTOVER_NOTE_START))
+        assertTrue(found[0].note.startsWith(LEFTOVER_NOTE_START))
         assertEquals(times.size + 1, found.size)
     }
 
@@ -176,7 +176,7 @@ class FinderScanTest {
     }
 
     private fun scanBlurred(read: (Double) -> Pair<String?, Double?>) =
-        scanFoundTimer({ read(it).first }, duration, 3, 3, frame) { read(it).second }.solves
+        scanFoundTimer({ read(it).first }, duration, 3, 3, frame, tenths = { read(it).second }).solves
 
     @Test
     fun blurredDecimals_runningTimesComeFromTheTenths() {
@@ -191,6 +191,15 @@ class FinderScanTest {
         val from = start(2) + 4.9
         val found = scanBlurred { t -> if (t > from && t < from + 0.7) Pair("5.388", 5.3) else if (t >= from && t < start(2) + 9) Pair(threeDecimals(t), blurred(t).second) else blurred(t) }
         assertEquals(times.map { "%.3f".format(Locale.ROOT, it) }, found.map { it.timeText })
+    }
+
+    @Test
+    fun blurredDecimals_ghostDigitsReadTwice_areNotChosenByTheClock() {
+        // (4.0) a QiYi's digits ghost while they change and read as 8s: in the third solve (9.410, started at 90 s) the steps at 98.0
+        // and 98.5 both read "8.698" while it ran (8.0 and 8.5); the clock would take it, but it shows 0.7 s before 8.698 could stop
+        val found = scanBlurred { t -> if (t > 97.9 && t < 98.6) Pair("8.698", 8.6) else blurred(t) }
+        assertEquals(times.map { "%.3f".format(Locale.ROOT, it) }, found.map { it.timeText })
+        assertEquals(stop(2), found[2].stopSec, frame + 1e-6)
     }
 
     @Test
@@ -249,6 +258,29 @@ class FinderScanTest {
             fail("not cancelled")
         } catch (e: ScanCancelled) {
             // as it should
+        }
+    }
+
+    /**
+     * (4.0) With GraySource.setNear the half-second steps land on a frame up to two frames away (the video's lower layers); only the
+     * frame-by-frame searches get the exact frame. The solves and their cuts must stay the same, and the clock must still confirm them.
+     */
+    @Test
+    fun nearbyFramesForTheSteps_giveTheSameCuts() {
+        for (shift in intArrayOf(-2, -1, 1, 2)) {
+            var exact = false
+            var last = 0.0
+            val found = scanFoundTimer(
+                { t ->
+                    // a step: the nearest frame of the lower layers, here [shift] frames away; frame by frame: that frame
+                    val at = if (exact) t else t + shift * frame
+                    last = at
+                    shown(at)
+                },
+                duration, 1, 2, frame, { last }, exact = { exact = it }
+            ).solves
+            assertAllFound(found)
+            for (f in found) assertEquals("shift $shift", "", f.note)
         }
     }
 }

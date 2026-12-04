@@ -20,14 +20,65 @@ import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 
-// (3.3-C) Finds the solves of a timer the finder found (TimerFinder.kt). The same idea as SolveAnalyzer.scan, with its constants: a time
+/** One solve found by a scan. */
+class FoundSolve(
+    val stopSec: Double,        // the FIRST frame on which the final time is showing = the moment the timer stopped
+    val timeText: String,       // the same, written nicely, e.g. "12.412"
+    val note: String,           // "" = looks fine, otherwise why it needs a look
+    val include: Boolean        // false = listed but switched off (needs a look first)
+)
+
+/** Everything a scan learned. */
+class ScanResult(
+    val solves: List<FoundSolve>,
+    val readableFraction: Double,           // 0..1: how many of the sampled frames had a readable timer
+    val trace: ScanTrace = ScanTrace()      // (3.3-C) what was seen along the way, to tell where a solve may be missing
+)
+
+/** Thrown inside a scan when the user pressed Cancel. */
+class ScanCancelled : Exception("cancelled")
+
+/** Start of the note on a cut whose time was already showing when the video began. Such a cut is switched off and ignored like a deleted one. */
+const val LEFTOVER_NOTE_START = "this time was already on the timer"
+
+// (4.0-0) The scan's steps. They come from the scan of a timer set up by hand (SolveAnalyzer, removed in 4.0-0), which this scan was
+// built on. Shorter steps find a stop sooner but read more pictures.
+/** Seconds between reads while looking for a stop. */
+private const val SCAN_STEP = 0.5
+/** A wider step while the display shows 0.000: a stop is at least ~3 s away, and a running time is seen on the next read. */
+private const val ZERO_STEP = 2.0
+/** A wider step while the display still shows a time already found. */
+private const val HOLD_STEP = 2.0
+/** The same time on this many reads is a stopped timer... */
+private const val MIN_AGREE = 2
+/** ...looking at the last this many readable reads... */
+private const val RECENT_N = 6
+/** ...which must lie within this many seconds of each other. */
+private const val AGREE_WINDOW_SEC = 6.0
+/** After a stop is spotted, keep reading this long to vote on the exact digits. */
+private const val LOCK_SEC = 3.0
+/** The first step back when looking for the first frame. */
+private const val COARSE_BACK_STEP = 0.5
+/** Look back at most this far for the first frame. */
+private const val BACK_MAX_SEC = 4.0
+
+/** Digits as the display shows them, written as a time: "12412" with 3 decimals is "12.412", "102345" is "1:02.345". */
+fun formatDigits(digits: String, decimals: Int): String {
+    if (decimals <= 0 || digits.length <= decimals) return digits
+    val frac = digits.takeLast(decimals)
+    val rest = digits.dropLast(decimals)
+    val sec = rest.takeLast(2)
+    val mins = rest.dropLast(2)
+    return if (mins.isNotEmpty()) "$mins:${sec.padStart(2, '0')}.$frac" else "${sec.toInt()}.$frac"
+}
+
+// (3.3-C) Finds the solves of a timer the finder found (TimerFinder.kt). The same idea as the old scan of a timer set up by hand: a time
 // that stays is a finished solve, and the first frame that shows it is the cut. What is different, because this timer is read with its
 // decimal point and while it runs:
 //  - a text with fewer decimals than a stopped time is a RUNNING time, and is kept: it gives the moment the timer started;
 //  - START TO STOP must be the time on the display, which catches misreads and tells where the stop was when it was hidden;
 //  - the cut is searched frame by frame: phones blend two numbers into one picture, which misleads a search that halves the gap;
 //  - a time that shows again without having run in between is the same hold (the timer was covered for a while).
-// SolveAnalyzer.scan is left alone: timers set up by hand are scanned exactly as before.
 
 /** A time is confirmed by the clock when start to stop differs from it by no more than this... */
 private const val CLOCK_SLACK = 0.2
@@ -46,6 +97,13 @@ private const val STILL_RUNNING_READS = 3
 
 /** The same for a display whose last digits blur: so close to the clock. */
 private const val BLURRED_RISE_SEC = 0.3
+
+/**
+ * (4.0) A stopped time can't show before start + time: the vote's clock doesn't choose one first seen more than this too early (the
+ * start, from running times shown to the tenth, can be up to 0.1 s late). A QiYi's digits ghost while they change and read as 8s: two
+ * steps of one solve once both read "12.898" while it ran (12.2 and 12.7), 0.7 s before 12.898 could have been the time.
+ */
+private const val TOO_EARLY_SEC = 0.3
 
 /** It wasn't hidden when the timer was seen running, as the clock says, this short before the first frame. */
 private const val SEEN_RUNNING_SEC = 0.5
@@ -86,21 +144,24 @@ private fun middle(v: List<Double>): Double {
  * [tenths]: for a display whose last digits blur while it runs, the seconds it shows to the tenth, or null; its running times are known by
  * them, and a time that seems to stay needs another look.
  * [onProgress] gets (percent, 100). Throws [ScanCancelled] when [isCancelled] says so.
+ * (4.0) [exact] is told true while the scan goes frame by frame (the cut, and whether the timer ran up to it) and false after: in
+ * between, a half-second step may be a nearby frame (GraySource.setNear), and [frameTime] tells its real time.
  */
 fun scanFoundTimer(
     read: (Double) -> String?, durationSec: Double, runningDecimals: Int, stoppedDecimals: Int, frameSec: Double,
     frameTime: (Double) -> Double = { it }, onProgress: (Int, Int) -> Unit = { _, _ -> }, isCancelled: () -> Boolean = { false },
-    tenths: ((Double) -> Double?)? = null
-): ScanResult = FinderScan(read, durationSec, runningDecimals, stoppedDecimals, frameSec, frameTime, onProgress, isCancelled, tenths).run()
+    tenths: ((Double) -> Double?)? = null, exact: (Boolean) -> Unit = {}
+): ScanResult = FinderScan(read, durationSec, runningDecimals, stoppedDecimals, frameSec, frameTime, onProgress, isCancelled, tenths, exact).run()
 
 private class FinderScan(
     private val readAt: (Double) -> String?, private val duration: Double, private val runningDecimals: Int, private val stoppedDecimals: Int,
     private val frameSec: Double, private val frameTime: (Double) -> Double, private val onProgress: (Int, Int) -> Unit, private val isCancelled: () -> Boolean,
-    private val tenths: ((Double) -> Double?)?
+    private val tenths: ((Double) -> Double?)?, private val exact: (Boolean) -> Unit
 ) {
     private val stops = ArrayList<Stop>()
     private val running = ArrayList<TimeAt>()
     private val memo = HashMap<Long, String?>()
+    private val shownAt = HashMap<Long, Double>()       // (4.0) the real time of the frame each read looked at
     private val seen = ArrayList<SeenAt>()
     private var total = 0
     private var readable = 0
@@ -109,7 +170,25 @@ private class FinderScan(
         if (isCancelled()) throw ScanCancelled()
         val key = Math.round(t * 1000)
         if (memo.containsKey(key)) return memo[key]
-        return readAt(t).also { memo[key] = it }
+        return readAt(t).also { memo[key] = it; shownAt[key] = frameTime(t) }
+    }
+
+    /**
+     * (4.0) When the picture read for second [t] was really shown: a half-second step may have taken a frame or two away. The clock
+     * (start = time of the picture - time on the display) goes by it.
+     */
+    private fun shownTime(t: Double): Double = shownAt[Math.round(t * 1000)]?.takeIf { abs(it - t) > 0.75 * frameSec } ?: t
+    // (only when the step really landed on another frame: an exact step is the second asked for, as before 4.0, so that the rules
+    // with a limit, such as a reset within 1.5 s, come out the same; a 4 ms difference once turned a "reset" hint into "ran")
+
+    /** (4.0) [block] reads frame by frame: every picture exactly the frame asked for. */
+    private inline fun <T> frameByFrame(block: () -> T): T {
+        exact(true)
+        try {
+            return block()
+        } finally {
+            exact(false)
+        }
     }
 
     /** A read that counts for how readable the video is. */
@@ -139,7 +218,7 @@ private class FinderScan(
     private fun found(s: Stop): FoundSolve {
         val leftover = !s.certain && s.sec < 1.0
         val note = when {
-            leftover -> "${SolveAnalyzer.LEFTOVER_NOTE_START} when the video began - probably left over from an earlier solve"
+            leftover -> "${LEFTOVER_NOTE_START} when the video began - probably left over from an earlier solve"
             s.workedOut -> HIDDEN_STOP_NOTE
             s.confirmed != true -> CLOCK_NOTE
             s.votes < s.reads * 0.6 -> "time not steady (read on ${s.votes} of ${s.reads} frames) - check it"
@@ -160,42 +239,42 @@ private class FinderScan(
             val v = counted(t)
             if (v == null) {
                 tenths?.invoke(t)?.let {
-                    running.add(TimeAt(t, "", it))
+                    running.add(TimeAt(shownTime(t), "", it))
                     seen[seen.size - 1] = SeenAt(t, null, true)
                 }
-                t += SolveAnalyzer.SCAN_STEP
+                t += SCAN_STEP
                 continue
             }
-            if (isZero(v)) { confirmed = null; recent.clear(); t += SolveAnalyzer.ZERO_STEP; continue }
+            if (isZero(v)) { confirmed = null; recent.clear(); t += ZERO_STEP; continue }
             if (stoppedDecimals != runningDecimals && !isStopped(v)) {
-                running.add(TimeAt(t, v))
+                running.add(TimeAt(shownTime(t), v))
                 confirmed = null
                 recent.clear()
-                t += SolveAnalyzer.SCAN_STEP
+                t += SCAN_STEP
                 continue
             }
-            if (v == confirmed) { t += SolveAnalyzer.HOLD_STEP; continue }
+            if (v == confirmed) { t += HOLD_STEP; continue }
             confirmed = null
             recent.add(TimeAt(t, v))
-            if (recent.size > SolveAnalyzer.RECENT_N) recent.removeAt(0)
-            val held = recent.takeLastWhile { it.text == v && it.t >= t - SolveAnalyzer.AGREE_WINDOW_SEC }
-            if (held.size < SolveAnalyzer.MIN_AGREE) {
-                if (stoppedDecimals == runningDecimals) running.add(TimeAt(t, v, tenths?.invoke(t) ?: shownSeconds(v)))
-                t += SolveAnalyzer.SCAN_STEP
+            if (recent.size > RECENT_N) recent.removeAt(0)
+            val held = recent.takeLastWhile { it.text == v && it.t >= t - AGREE_WINDOW_SEC }
+            if (held.size < MIN_AGREE) {
+                if (stoppedDecimals == runningDecimals) running.add(TimeAt(shownTime(t), v, tenths?.invoke(t) ?: shownSeconds(v)))
+                t += SCAN_STEP
                 continue
             }
             // ---- a stopped timer: read on and vote on the exact digits ----
             val votes = ArrayList(held)
-            var lt = t + SolveAnalyzer.SCAN_STEP
-            while (lt <= min(duration, t + SolveAnalyzer.LOCK_SEC) + 1e-9) {
+            var lt = t + SCAN_STEP
+            while (lt <= min(duration, t + LOCK_SEC) + 1e-9) {
                 val lv = counted(lt)
                 if (lv != null && !isZero(lv) && isStopped(lv)) votes.add(TimeAt(lt, lv))
-                lt += SolveAnalyzer.SCAN_STEP
+                lt += SCAN_STEP
             }
             if (stoppedDecimals == runningDecimals && goesOnRising(held, votes)) {
-                running.addAll(votes.filter { it.text != v })
+                running.addAll(votes.filter { it.text != v }.map { TimeAt(shownTime(it.t), it.text, it.seconds) })
                 recent.clear()
-                t += SolveAnalyzer.SCAN_STEP
+                t += SCAN_STEP
                 continue
             }
             val counts = votes.groupingBy { it.text }.eachCount()
@@ -205,14 +284,15 @@ private class FinderScan(
             if (before.size >= 4) {
                 val start = middle(before.map { it.t - it.seconds })
                 val fits = counts.keys.filter { abs(votes[0].t - start - shownSeconds(it)) <= 0.75 }
+                    .filter { k -> shownTime(votes.first { it.text == k }.t) - start - shownSeconds(k) >= -TOO_EARLY_SEC }
                 if (fits.isNotEmpty() && time !in fits) time = fits.maxByOrNull { counts[it]!! }!!
             }
             val first = votes.first { it.text == time }.t
-            val (sec, certain) = firstFrame(time, first, max(0.0, first - SolveAnalyzer.BACK_MAX_SEC))
+            val (sec, certain) = firstFrame(time, first, max(0.0, first - BACK_MAX_SEC))
             stops.add(Stop(time, sec, counts[time]!!, votes.size, certain))
             confirmed = time
             recent = ArrayList()
-            t += SolveAnalyzer.LOCK_SEC + SolveAnalyzer.SCAN_STEP
+            t += LOCK_SEC + SCAN_STEP
         }
     }
 
@@ -232,7 +312,7 @@ private class FinderScan(
         var earliest = from
         var other = Double.NaN                  // the nearest earlier picture that shows something else
         var others = 0
-        var t = from - SolveAnalyzer.COARSE_BACK_STEP
+        var t = from - COARSE_BACK_STEP
         while (t > lowest - 1e-6 + 1e-9) {
             val v = read(t)
             if (v == time) { earliest = t; others = 0; other = Double.NaN }
@@ -241,16 +321,20 @@ private class FinderScan(
                 if (others == 1) other = t
                 if (others >= 2) break
             }
-            t -= SolveAnalyzer.COARSE_BACK_STEP
+            t -= COARSE_BACK_STEP
         }
-        val gapFrom = if (!other.isNaN()) other else max(lowest, earliest - 0.6)
+        // (4.0) from and to where those pictures really were: a step may have landed a frame or two off (GraySource.setNear)
+        val gapFrom = if (!other.isNaN()) min(other, shownTime(other)) else max(lowest, earliest - 0.6)
+        val last = max(earliest, shownTime(earliest))
         val frames = ArrayList<TimeAt>()
-        val n = ((earliest - gapFrom) / frameSec).toInt() + 3
-        for (k in -1..n) {
-            val ft = gapFrom + k * frameSec
-            if (ft < 0 || ft > earliest + 2 * frameSec) continue
-            if (isCancelled()) throw ScanCancelled()
-            readAt(ft)?.let { frames.add(TimeAt(frameTime(ft), it)) }
+        val n = ((last - gapFrom) / frameSec).toInt() + 3
+        frameByFrame {
+            for (k in -1..n) {
+                val ft = gapFrom + k * frameSec
+                if (ft < 0 || ft > last + 2 * frameSec) continue
+                if (isCancelled()) throw ScanCancelled()
+                readAt(ft)?.let { frames.add(TimeAt(frameTime(ft), it)) }
+            }
         }
         val shows = frames.filter { it.text == time }
         if (shows.isEmpty()) return Pair(earliest, !other.isNaN())
@@ -293,7 +377,9 @@ private class FinderScan(
     }
 
     /** Was the timer seen running up to the first frame of [s]? */
-    private fun seenRunningUntil(s: Stop): Boolean {
+    private fun seenRunningUntil(s: Stop): Boolean = frameByFrame { seenRunningUntilFrames(s) }
+
+    private fun seenRunningUntilFrames(s: Stop): Boolean {
         val n = (SEEN_RUNNING_SEC / frameSec).toInt()
         for (k in 1..n) {
             val t = s.sec - k * frameSec

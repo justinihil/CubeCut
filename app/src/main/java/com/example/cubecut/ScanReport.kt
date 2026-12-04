@@ -16,6 +16,8 @@
  */
 package com.example.cubecut
 
+import kotlin.math.min
+import kotlin.math.max
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -65,8 +67,7 @@ class ScanReportResult(val text: String)
 
 /**
  * Everything the scan report needs from the editor. [listSolves] are the expected solves from the editor's list right now.
- * [loadAttempt] gives the video's timer setup as last tried, also one that was refused (null = never tried).
- * [canRun] is false while a scan, an import or a timer setup is running. A timer that can't be found does NOT stop the report: that
+ * [canRun] is false while a scan or an import is running. A timer that can't be found does NOT stop the report: that
  * is the result then. [onRun] starts it (the editor owns the `analyzing` guard); the editor then sets [result].
  */
 @OptIn(ExperimentalLayoutApi::class)
@@ -77,7 +78,6 @@ fun ScanReportHost(
     videoUri: Uri?,
     durationSec: Double,
     listSolves: () -> List<ExpectedSolve>,
-    loadAttempt: suspend () -> SetupAttempt?,
     canRun: Boolean,
     result: ScanReportResult?,
     onResultClose: () -> Unit,
@@ -89,7 +89,7 @@ fun ScanReportHost(
     var timerKind by remember { mutableStateOf(TIMER_KINDS[0]) }
     val videoName = remember(videoUri) { videoUri?.let { displayNameOf(context, it) } ?: "" }
 
-    suspend fun listTruth() = GroundTruth(videoName, timerKind, durationSec, listSolves(), setup = loadAttempt())
+    fun listTruth() = GroundTruth(videoName, timerKind, durationSec, listSolves())
 
     // (launchers live here, outside the dialogs, so a result still arrives after the dialog closed for the file picker)
     val saveFile = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
@@ -101,7 +101,7 @@ fun ScanReportHost(
                     val out = context.contentResolver.openOutputStream(uri, "wt") ?: throw java.io.IOException("couldn't open the file")
                     out.use { it.write(groundTruthToJson(truth).toByteArray(Charsets.UTF_8)) }
                 }
-                "Saved ${truth.solves.size} solves" + (if (truth.setup != null) " and the timer setup." else ". No timer setup was tried yet.")
+                "Saved ${truth.solves.size} solves."
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -122,8 +122,7 @@ fun ScanReportHost(
                 }
                 if (canRun) {
                     onClose()
-                    // an answer key without a setup (none was tried when it was saved) uses this video's own
-                    onRun(if (truth.setup != null) truth else truth.copy(setup = loadAttempt()), videoName)
+                    onRun(truth, videoName)
                 } else {
                     message = "Can't run now: wait for Find solves or the export to finish."
                 }
@@ -145,7 +144,6 @@ fun ScanReportHost(
                     BulletLines(
                         listOf(
                             "Finds the timer, reads it and finds solves. Your list doesn't change.",
-                            "CubeCut looks for the timer by itself. A setup by hand is graded too.",
                             "A file can be a reference file or csTimer's CSV export."
                         )
                     )
@@ -160,7 +158,7 @@ fun ScanReportHost(
                         enabled = canRun,
                         modifier = Modifier.fillMaxWidth()
                     ) { Text("Compare with a file...") }
-                    if (!canRun) Text("Wait for the import, the scan or the timer setup to finish.", style = MaterialTheme.typography.labelSmall)
+                    if (!canRun) Text("Wait for the import or the scan to finish.", style = MaterialTheme.typography.labelSmall)
 
                     HorizontalDivider(Modifier.padding(vertical = 10.dp))
                     Text("Save the list as a reference file", style = MaterialTheme.typography.titleSmall)
@@ -201,37 +199,15 @@ fun ScanReportHost(
     }
 }
 
-// ---- a refused timer setup is remembered per video (debug builds only, outside the database), so the report and the answer key know
-// where the display was and what it showed. A setup that worked is in the database (SessionStore.saveTimerSetup) and wins. ----
-private const val ATTEMPT_PREFS = "scan_report_setups"
-
-/** Remembers a setup that was refused on this video ([attempt] null = forget it, a setup worked). */
-fun rememberRefusedSetup(context: Context, footageId: Long, attempt: SetupAttempt?) {
-    val e = context.getSharedPreferences(ATTEMPT_PREFS, Context.MODE_PRIVATE).edit()
-    if (attempt == null) e.remove(footageId.toString()) else e.putString(footageId.toString(), setupAttemptToJson(attempt))
-    e.apply()
-}
-
-/** The video's timer setup as last tried: the one that worked, else the refused one, else null. Reads storage: call it on IO. */
-fun lastSetupAttempt(context: Context, footageId: Long): SetupAttempt? {
-    val f = SessionStore.getFootage(context, footageId)
-    val corners = f?.let { SessionStore.timerCornersOf(it) }
-    if (f != null && corners != null) return SetupAttempt(f.timerFrameMs, corners.toList(), f.timerTyped)
-    return context.getSharedPreferences(ATTEMPT_PREFS, Context.MODE_PRIVATE).getString(footageId.toString(), null)?.let { parseSetupAttempt(it) }
-}
-
 /**
- * Runs the report and returns its text. CubeCut always tries by itself (3.3-C): finds the timer, reads the held times, scans. A timer
- * that was also set up by hand is graded first, the old way, from scratch as [truth] says: that is the result the other must not fall below.
+ * Runs the report and returns its text: CubeCut finds the timer, reads the held times and scans, as Find solves does (3.3-C).
  * Blocking; run it on Dispatchers.Default. Everything it opens is freed here.
  */
 fun runScanReportStages(
     context: Context, uri: Uri, durationMs: Long, truth: GroundTruth, videoName: String, app: String,
     onProgress: (Int, Int) -> Unit, isCancelled: () -> Boolean
 ): String {
-    val byHand = if (truth.setup != null) byHandReport(context, uri, durationMs, truth, truth.setup, videoName, app, onProgress, isCancelled) else ""
-    val byItself = byItselfReport(context, uri, durationMs, truth, videoName, app, onProgress, isCancelled)
-    return if (byHand.isEmpty()) byItself else "SET UP BY HAND\n$byHand\n\nBY ITSELF\n$byItself"
+    return byItselfReport(context, uri, durationMs, truth, videoName, app, onProgress, isCancelled)
 }
 
 private fun noTimerText(truth: GroundTruth, videoName: String, why: String, app: String) =
@@ -245,25 +221,36 @@ private fun byItselfReport(
 ): String {
     val durationSec = durationMs / 1000.0
     val fonts = loadDigitFonts(context)
-    val source = openFrameSource(context, uri, durationMs)
+    val source = if (READ_AHEAD) PrefetchSource(openFrameSource(context, uri, durationMs), videoFrameSec(context, uri)) else openFrameSource(context, uri, durationMs)
     try {
         var pictures = 0
         var inPictures = 0L
-        val pic = PicAt { t ->
-            val start = System.nanoTime()
-            val gray = source.gray(t)
-            val p = if (gray == null) null else try { grayPic(gray) } finally { gray.release() }
-            pictures++
-            inPictures += System.nanoTime() - start
-            p
+        val pic = object : PicAt {
+            override fun at(t: Double): GrayPic? {
+                val start = System.nanoTime()
+                val p = source.gray(t)
+                pictures++
+                inPictures += System.nanoTime() - start
+                return p
+            }
+
+            // (4.0) as Find solves does: a found timer's area only
+            override fun area(t: Double, area: Area): AreaPic? {
+                val start = System.nanoTime()
+                val p = source.grayArea(t, area)
+                pictures++
+                inPictures += System.nanoTime() - start
+                return p
+            }
         }
 
+        val atStart = source.stats()?.copy()
         val start = System.nanoTime()
         val segments = ArrayList<String>()
         var segmentSec = 0.0
         var segmentTimer: FoundSegments? = null
         var segmentTimes: List<Pair<Sighting, SegmentGrid>> = emptyList()
-        val r = findTimer(pic, durationSec, fonts, null, { onProgress(it / 10, 100) }, isCancelled) {
+        val r = findTimer(pic, durationSec, fonts, null, { onProgress(min(99, 100 * it / max(1, solidPlaceBudget(durationSec, false))), 100) }, isCancelled, otherKind = {
             val before = pictures
             val beforeNanos = inPictures
             val from = System.nanoTime()
@@ -275,7 +262,7 @@ private fun byItselfReport(
             segmentTimer = s.found
             segmentTimes = s.held
             s.found != null
-        }
+        })
         val finding = (System.nanoTime() - start) / 1e9 - segmentSec
         val how = ArrayList<String>()
         how.add("")
@@ -285,6 +272,7 @@ private fun byItselfReport(
             "Took ${"%.1f".format(finding)} s: ${"%.1f".format(inPictures / 1e9)} s for $pictures pictures, ${"%.1f".format(finding - inPictures / 1e9)} s " +
                     "for ${r.wholeFrames} whole-picture searches and ${r.areaReads} area reads"
         )
+        source.stats()?.let { s -> atStart?.let { how.add("Pictures while finding: " + s.since(it)) } }
         how.addAll(segments)
         segmentTimer?.let { return segmentReport(context, uri, durationSec, it, source, truth, videoName, app, how, onProgress, isCancelled) }
         if (r.timer == null && r.choices.isEmpty()) findHeldSegments(segmentTimes, pic, how)?.let {
@@ -298,8 +286,10 @@ private fun byItselfReport(
         pictures = 0
         inPictures = 0L
         var inReading = 0L
-        fun <T> timed(t: Double, look: (GrayPic) -> T?): T? {
-            val p = pic.at(t) ?: return null
+        val atScan = source.stats()?.copy()
+        how.add("Picture source: " + source.note())
+        fun <T> timed(t: Double, look: (AreaPic) -> T?): T? {
+            val p = pic.area(t, timer.area) ?: return null
             val s = System.nanoTime()
             return look(p).also { inReading += System.nanoTime() - s }
         }
@@ -308,15 +298,21 @@ private fun byItselfReport(
         val scan = if (timer.held) scanHeldTimer(
             { t -> timed(t) { timer.readHeld(it) } }, durationSec, videoFrameSec(context, uri),
             { t -> frameTimeOf(source, t) }, { done, total -> onProgress(10 + 90 * done / total, 100) }, isCancelled
-        ) else scanFoundTimer(
-            ::read, durationSec, timer.runningDecimals, timer.stoppedDecimals, videoFrameSec(context, uri),
-            { t -> frameTimeOf(source, t) }, { done, total -> onProgress(10 + 90 * done / total, 100) }, isCancelled
-        )
+        ) else {
+            source.setNear(true)
+            source.setAhead(true)
+            scanFoundTimer(
+                ::read, durationSec, timer.runningDecimals, timer.stoppedDecimals, videoFrameSec(context, uri),
+                { t -> frameTimeOf(source, t) }, { done, total -> onProgress(10 + 90 * done / total, 100) }, isCancelled,
+                exact = { source.setNear(!it) }
+            ).also { source.setAhead(false); source.setNear(false) }
+        }
         val seconds = (System.nanoTime() - scanStart) / 1e9
         how.add(
             "Scan: ${"%.1f".format(seconds)} s, ${"%.1f".format(inPictures / 1e9)} s for $pictures pictures, ${"%.1f".format(inReading / 1e9)} s reading " +
                     "(${"%.1f".format(inReading / 1e6 / maxOf(1, pictures))} ms each)"
         )
+        source.stats()?.let { s -> atScan?.let { how.add("Pictures while scanning: " + s.since(it)) } }
         val flagged = scan.solves.filter { it.note.isNotEmpty() }
         if (flagged.isNotEmpty()) how.add("Flagged for checking:")
         for (f in flagged) how.add("${videoPlace(f.stopSec)} ${f.timeText}: ${f.note}")
@@ -365,32 +361,53 @@ private fun segmentReport(
 ): String {
     var pictures = 0
     var inPictures = 0L
-    val pic = PicAt { t ->
-        val start = System.nanoTime()
-        val gray = source.gray(t)
-        val p = if (gray == null) null else try { grayPic(gray) } finally { gray.release() }
-        pictures++
-        inPictures += System.nanoTime() - start
-        p
+    val pic = object : PicAt {
+        override fun at(t: Double): GrayPic? {
+            val start = System.nanoTime()
+            val p = source.gray(t)
+            pictures++
+            inPictures += System.nanoTime() - start
+            return p
+        }
+
+        // (4.0) as Find solves does: the tracker asks for the part around the timer
+        override fun area(t: Double, area: Area): AreaPic? {
+            val start = System.nanoTime()
+            val p = source.grayArea(t, area)
+            pictures++
+            inPictures += System.nanoTime() - start
+            return p
+        }
     }
+    how.add("Picture source: " + source.note())
+    val atFollow = source.stats()?.copy()
     val followStart = System.nanoTime()
     val timer = SegmentTracker.follow(found, pic, durationSec, { onProgress(10 + it / 10, 100) }, isCancelled)
     how.add(
         "Followed: ${"%.1f".format((System.nanoTime() - followStart) / 1e9)} s, ${"%.1f".format(inPictures / 1e9)} s of it for $pictures pictures; " +
                 "grid refined with ${timer.refinedWith} pictures, fit ${"%.3f".format(timer.fit)}"
     )
+    source.stats()?.let { s -> atFollow?.let { how.add("Pictures while following: " + s.since(it)) } }
     pictures = 0
     inPictures = 0L
+    val atScan = source.stats()?.copy()
     val scanStart = System.nanoTime()
+    source.setNear(true)
+    source.setAhead(true)
     val scan = scanSegments(
-        timer, durationSec, videoFrameSec(context, uri), { t -> frameTimeOf(source, t) }, { done, total -> onProgress(20 + 80 * done / total, 100) }, isCancelled
+        timer, durationSec, videoFrameSec(context, uri), { t -> frameTimeOf(source, t) }, { done, total -> onProgress(20 + 80 * done / total, 100) }, isCancelled,
+        { source.setNear(!it) }
     )
+    source.setAhead(false)
+    source.setNear(false)
     val seconds = (System.nanoTime() - scanStart) / 1e9
     val (across, down) = timer.moved()
     how.add(
         "Scan: ${"%.1f".format(seconds)} s, ${"%.1f".format(inPictures / 1e9)} s for $pictures pictures, the rest reading " +
-                "(${"%.1f".format((seconds * 1e3 - inPictures / 1e6) / maxOf(1, pictures))} ms each); ${timer.farLooks} looks further away; it moved ${across.toInt()} x ${down.toInt()} px"
+                "(${"%.1f".format((seconds * 1e3 - inPictures / 1e6) / maxOf(1, pictures))} ms each); ${timer.farLooks} looks further away, " +
+                "${timer.wholeAgain} reads of the whole picture; it moved ${across.toInt()} x ${down.toInt()} px"
     )
+    source.stats()?.let { s -> atScan?.let { how.add("Pictures while scanning: " + s.since(it)) } }
     val flagged = scan.solves.filter { it.note.isNotEmpty() }
     if (flagged.isNotEmpty()) how.add("Flagged for checking:")
     for (f in flagged) how.add("${videoPlace(f.stopSec)} ${f.timeText}: ${f.note}")
@@ -418,13 +435,14 @@ private fun heldSegmentReport(
     var inPictures = 0L
     val pic = PicAt { t ->
         val start = System.nanoTime()
-        val gray = source.gray(t)
-        val p = if (gray == null) null else try { grayPic(gray) } finally { gray.release() }
+        val p = source.gray(t)
         pictures++
         inPictures += System.nanoTime() - start
         p
     }
     fun read(t: Double): String? = pic.at(t)?.let { heldSegmentRow(grid, it)?.first?.text }
+    how.add("Picture source: " + source.note())
+    val atScan = source.stats()?.copy()
     val scanStart = System.nanoTime()
     val scan = scanHeldTimer(
         { t -> pic.at(t)?.let { HeldShown(heldSegmentRow(grid, it)?.first?.text, null) } }, durationSec, videoFrameSec(context, uri),
@@ -435,6 +453,7 @@ private fun heldSegmentReport(
         "Scan: ${"%.1f".format(seconds)} s, ${"%.1f".format(inPictures / 1e9)} s for $pictures pictures, the rest reading " +
                 "(${"%.1f".format((seconds * 1e3 - inPictures / 1e6) / maxOf(1, pictures))} ms each)"
     )
+    source.stats()?.let { s -> atScan?.let { how.add("Pictures while scanning: " + s.since(it)) } }
     val flagged = scan.solves.filter { it.note.isNotEmpty() }
     if (flagged.isNotEmpty()) how.add("Flagged for checking:")
     for (f in flagged) how.add("${videoPlace(f.stopSec)} ${f.timeText}: ${f.note}")
@@ -455,41 +474,6 @@ private fun heldSegmentReport(
         scanReportText(truth, videoName, true, where, reading, compareScan(truth.solves, scan.solves), seconds, scan.readableFraction, app)
     }
     return text + how.joinToString("\n", "\n")
-}
-
-private fun byHandReport(
-    context: Context, uri: Uri, durationMs: Long, truth: GroundTruth, attempt: SetupAttempt, videoName: String, app: String,
-    onProgress: (Int, Int) -> Unit, isCancelled: () -> Boolean
-): String {
-    val frame = grabFrame(context, uri, attempt.frameMs) ?: return noTimerText(truth, videoName, "No picture at ${videoPlace(attempt.frameMs / 1000.0)}.", app)
-    val res = TimerVision.createSetup(frame, attempt.corners.toDoubleArray(), attempt.typed)
-    val setup = res.setup
-    val ref = res.reference
-    if (setup == null || ref == null) return noTimerText(truth, videoName, "The setup by hand was refused: " + res.message, app)
-    val engine = TimerEngine(setup, ref)
-    try {
-        val started = System.currentTimeMillis()
-        val scan = SolveAnalyzer.analyze(context, uri, durationMs, engine, onProgress, isCancelled)
-        val seconds = (System.currentTimeMillis() - started) / 1000.0
-        val found = "Set up by hand. " + res.message
-        if (truth.timesOnly.isNotEmpty()) {
-            return timesReportText(truth, videoName, true, found, compareTimes(truth.timesOnly, scan.solves), seconds, scan.readableFraction, app)
-        }
-        engine.forgetPosition()
-        val source = openFrameSource(context, uri, durationMs)
-        val reading = try {
-            gradeReading(truth.solves, engine.decimals, durationMs / 1000.0) { t ->
-                if (isCancelled()) throw ScanCancelled()
-                val gray = source.gray(t)
-                if (gray == null) null else try { engine.readDigitsGray(gray) } finally { gray.release() }
-            }
-        } finally {
-            source.close()
-        }
-        return scanReportText(truth, videoName, true, found, reading, compareScan(truth.solves, scan.solves), seconds, scan.readableFraction, app)
-    } finally {
-        engine.release()
-    }
 }
 
 private fun copyText(context: Context, text: String) {

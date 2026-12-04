@@ -75,8 +75,8 @@ private fun sameSolve(a: CutItem, b: CutItem): Boolean {
  * net for a field that is ever set without that mark, so a re-scan can only change what the scan itself reads.
  */
 private fun CutItem.withUserFieldsOf(old: CutItem): CutItem = copy(
-    userNote = old.userNote, puzzle = old.puzzle, category = old.category, plus2Count = old.plus2Count, dnf = old.dnf,
-    beforePad = old.beforePad, afterPad = old.afterPad, sharedOn = old.sharedOn
+    userNote = old.userNote, puzzle = old.puzzle, plus2Count = old.plus2Count, dnf = old.dnf,
+    beforePad = old.beforePad, afterPad = old.afterPad, sharedOn = old.sharedOn, seenMs = old.seenMs, cube = old.cube
 )
 
 /**
@@ -120,7 +120,7 @@ fun mergeRescan(saved: List<CutItem>, found: List<CutItem>, exportedStops: List<
         }
         // untouched and not found again: keep it (it may still be a real solve), but say so
         val note = when {
-            old.note.startsWith(SolveAnalyzer.LEFTOVER_NOTE_START) || old.note.contains(NOT_FOUND_AGAIN_NOTE) -> old.note
+            old.note.startsWith(LEFTOVER_NOTE_START) || old.note.contains(NOT_FOUND_AGAIN_NOTE) -> old.note
             old.note.isEmpty() -> NOT_FOUND_AGAIN_NOTE
             else -> "${old.note}; $NOT_FOUND_AGAIN_NOTE"
         }
@@ -136,7 +136,13 @@ fun mergeRescan(saved: List<CutItem>, found: List<CutItem>, exportedStops: List<
 // ---------------------------------------------------------------------------------------
 
 /** A cut the scan switched off because its time was already on the timer when the video began (computeClips treats it as deleted). */
-fun isLeftover(c: CutItem): Boolean = !c.included && c.note.startsWith(SolveAnalyzer.LEFTOVER_NOTE_START)
+fun isLeftover(c: CutItem): Boolean = !c.included && c.note.startsWith(LEFTOVER_NOTE_START)
+
+/**
+ * (4.0) [cuts] without the left-over ones (owner, 2026-11-27: "almost certainly not a solve"). The scan still reports them (the scan
+ * report counts them), but they are never saved or listed. Before 4.0 they were kept switched off, as "Not a clip" rows.
+ */
+fun withoutLeftovers(cuts: List<CutItem>): List<CutItem> = cuts.filter { !isLeftover(it) }
 
 /**
  * Every cut is a solve that can be exported; the only cuts that stay switched off are the leftovers above. Cuts switched off by hand in an

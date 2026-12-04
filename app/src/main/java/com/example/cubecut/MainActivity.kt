@@ -143,10 +143,13 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import org.opencv.android.OpenCVLoader
 
 // should a new cut include the part before the solve (the scramble)? true = clip runs from the previous clip's end
 const val DEFAULT_INCLUDE_SCRAMBLE = true
+
+// (4.0, owner 2026-12-03) The scan can be wrong: said where its results are, small, under the editor's last solve and in the Solve
+// cards' ⓘ. (How to film has a shorter line of its own.)
+private const val SCAN_MISTAKES = "CubeCut can miss a solve or misread a time. Some timers aren't read."
 
 // (3.1) a solve added by hand: its card blinks this many times (each blink on + off, in ms) so the eye finds it.
 // More or slower blinks are easier to notice but keep the list busy longer (3 x 600 ms = under 2 s)
@@ -161,14 +164,15 @@ private const val ADDED_FLASH_OFF_MS = 350
 const val AUTHOR_NAME = "DadCuber"
 const val AUTHOR_FIND_ME = "Find me on TikTok, Instagram and Facebook: DadCuber"
 
-// true once the image library (OpenCV) has loaded
-var openCvReady = false
+// (4.0, owner 2026-12-03) The CubeCut Discord, for help, ideas and bug reports: the About window, the Gallery's ⋮ menu and the credit
+// line lead there. The phone's Discord app or browser opens it (openLink); CubeCut itself stays offline (ADR-0021). An invite that
+// never expires (owner): a new one needs an app update.
+const val DISCORD_URL = "https://discord.gg/uW4HayEcjh"
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        openCvReady = OpenCVLoader.initLocal()
         setContent {
             val ui = remember { GalleryUiState(getSharedPreferences("cubecut_ui", Context.MODE_PRIVATE)) }
             CubeCutTheme(ui.themeMode) {
@@ -187,13 +191,16 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun AppRoot(ui: GalleryUiState) {
     var editor by remember { mutableStateOf<EditorRequest?>(null) }
+    // (4.0-C) videos that were waiting for Find solves when the app last ended are queued again
+    val appContext = LocalContext.current
+    LaunchedEffect(Unit) { AnalysisQueue.resume(appContext) }
     val request = editor
     if (request != null) {
         EditorScreen(request = request, onClose = { footageId, solveSec ->
             editor = null
             if (footageId != null && solveSec != null) ui.openClip = Pair(footageId, solveSec)         // View on a solve card
             else if (footageId != null) {
-                // Gallery button or Back: open the Footage tab and point out the video you were just in
+                // Gallery button or Back: open the Sessions tab and point out the video you were just in
                 ui.tab = 1
                 ui.flashFootage = footageId
             }
@@ -373,6 +380,10 @@ fun EditorScreen(request: EditorRequest, onClose: (Long?, Double?) -> Unit) {
 
     // ---- saved sessions (version 3) ----
     var footageId by remember { mutableStateOf<Long?>(null) }    // this video's saved record (null = none yet, or still loading it)
+    // (4.0-B) Find solves runs in AnalysisQueue, for the whole app. While this video waits or is scanned there, the list is locked
+    // (invariant 1, now per video), and the cuts shown here are the ones from before the scan: they must not be saved over its result
+    // until they are loaded again (staleCuts). `analyzing` (below, with reportRunning) is that lock.
+    var staleCuts by remember { mutableStateOf(false) }
     var pendingSeek by remember { mutableStateOf(request.seekSec) }    // a solve to jump to once the video has loaded (from a Gallery clip)
     var scrollToSelected by remember { mutableStateOf(false) }          // after opening from a Gallery clip: bring its row into view
 
@@ -380,11 +391,12 @@ fun EditorScreen(request: EditorRequest, onClose: (Long?, Double?) -> Unit) {
     var beforePad by remember { mutableStateOf(2.5f) }           // seconds kept BEFORE the solve starts (used when the scramble is left out)
     var afterPad by remember { mutableStateOf(2.5f) }            // seconds kept AFTER the first frame that shows the final time
     var scrambleAll by remember { mutableStateOf(DEFAULT_INCLUDE_SCRAMBLE) }   // the "all clips" scramble switch (new cuts follow it)
-    // (3.2-B) the video's puzzle and type tags ("" = not tagged); every clip follows them unless it has its own (see Tags.kt)
+    // (3.2-B) the video's event tag ("" = not tagged); every clip follows it unless it has its own (see Tags.kt)
     var videoPuzzle by remember { mutableStateOf("") }
-    var videoCategory by remember { mutableStateOf("") }
-    var tagVideoWindow by remember { mutableStateOf(false) }     // the "Puzzle for this video" window (Setup box)
-    var askPuzzleNew by remember { mutableStateOf(false) }       // a video imported for the first time: ask its puzzle once
+    var videoCube by remember { mutableStateOf("") }             // (4.0-F) the video's cube model and place
+    var videoPlace by remember { mutableStateOf("") }
+    var knownCubes by remember { mutableStateOf(emptyList<String>()) }   // (4.0-F) the cube models used in any video (your own list)
+    var askPuzzleNew by remember { mutableStateOf(false) }       // a video imported for the first time: ask its event once
     var zoom by remember { mutableStateOf(1f) }
     val timelineScroll = rememberScrollState()
     val listScroll = rememberScrollState()                       // the scrolling area under the buttons (setup box + list)
@@ -412,7 +424,8 @@ fun EditorScreen(request: EditorRequest, onClose: (Long?, Double?) -> Unit) {
             undoHint = null
         }
     }
-    var analyzing by remember { mutableStateOf(false) }
+    var reportRunning by remember { mutableStateOf(false) }      // (3.3-A, debug builds) the scan report reads this video
+    val analyzing by remember { derivedStateOf { reportRunning || AnalysisQueue.isBusy(footageId) } }
     var analysisStatus by remember { mutableStateOf("") }
     var editIndex by remember { mutableStateOf(-1) }             // which cut is open in the edit window (-1 = none)
     // deleting an exported solve asks first: the solve and its export (null = not asking); the one waiting for Android's answer
@@ -440,13 +453,11 @@ fun EditorScreen(request: EditorRequest, onClose: (Long?, Double?) -> Unit) {
     var addCutAt by remember { mutableStateOf<Double?>(null) }    // "Add a missed solve" (+ Cut at playhead): where the new solve stops (its time window is open)
     var cutBlockedBy by remember { mutableStateOf(-1) }          // "Add a missed solve" (+ Cut at playhead) on a spot inside this solve: the warning window
     var cutBlockedAt by remember { mutableStateOf(0.0) }         // ...and where that spot was
-    var analysisDone by remember { mutableStateOf(0) }           // progress of Find solves
+    var analysisDone by remember { mutableStateOf(0) }           // progress of the scan report
     var analysisTotal by remember { mutableStateOf(0) }
-    var cancelScan by remember { mutableStateOf(false) }         // the Cancel button of Find solves
+    var cancelScan by remember { mutableStateOf(false) }         // the scan report's Cancel
     var scanReport by remember { mutableStateOf<ScanResult?>(null) }   // what the last scan learned (for the warnings)
     var scanned by remember { mutableStateOf(false) }            // Find solves has run on this video (now or in an earlier visit)
-    var backupOpen by remember { mutableStateOf(false) }         // the small Backup part of the Setup box
-    var setupExpanded by remember { mutableStateOf(true) }       // the Setup box: open at first, closes after Find solves
     var showScanTools by remember { mutableStateOf(false) }       // (3.3-A, debug builds) the Scan report window
     var scanToolResult by remember { mutableStateOf<ScanReportResult?>(null) }   // ...and its finished report
     // (3.3-A) one frame of this video in seconds, for the Edit window's 1-frame buttons (1/60 s until the file says otherwise)
@@ -462,51 +473,10 @@ fun EditorScreen(request: EditorRequest, onClose: (Long?, Double?) -> Unit) {
     SideEffect { view.keepScreenOn = analyzing }
     DisposableEffect(view) { onDispose { view.keepScreenOn = false } }
 
-    // ---- timer reading ----
-    var timerEngine by remember { mutableStateOf<TimerEngine?>(null) }
-    var timerMessage by remember {
-        mutableStateOf(if (openCvReady) "" else "The image library failed to load")
-    }
-    var timerDebug by remember { mutableStateOf<Bitmap?>(null) }
-    var setupFrame by remember { mutableStateOf<Bitmap?>(null) }
-    var setupAtMs by remember { mutableStateOf(0L) }                    // where in the video the setup picture was taken (saved with the session)
-    var setupBusy by remember { mutableStateOf(false) }
-    var setupMessage by remember { mutableStateOf("") }
-    // (3.3-C) without a setup by hand, Find solves finds the timer itself: what it has to ask, or that it found none
+    // ---- the timer (3.3-C): Find solves finds it itself. What it has to ask, or that it found none ----
     var timerQuestion by remember { mutableStateOf<TimerQuestion?>(null) }
     var timerNotFound by remember { mutableStateOf(false) }
-
-    // A timer engine holds OpenCV memory that the garbage collector can't see, so it is freed by hand: when a new setup or a new
-    // video replaces it, and when the editor closes. A background job that is still reading with it (Find solves, Read timer here)
-    // must finish first, or it would read with freed memory: each job counts itself in and out per engine, and an engine that was
-    // replaced (or the editor closed) is freed when its last job is out.
-    // (plain collections, not screen state: only the main thread touches them, and changing them must not redraw anything)
-    val engineUses = remember { HashMap<TimerEngine, Int>() }
-    val retiredEngines = remember { HashSet<TimerEngine>() }
-    val editorClosed = remember { BooleanArray(1) }
-    fun startUsing(engine: TimerEngine) {
-        engineUses[engine] = (engineUses[engine] ?: 0) + 1
-    }
-    fun stopUsing(engine: TimerEngine) {
-        val left = (engineUses[engine] ?: 1) - 1
-        if (left > 0) {
-            engineUses[engine] = left
-            return
-        }
-        engineUses.remove(engine)
-        if (editorClosed[0] || retiredEngines.remove(engine)) engine.release()
-    }
-    /** The engine is no longer the current one: free it now, or when the last job reading with it is done. */
-    fun retireEngine(engine: TimerEngine?) {
-        if (engine == null) return
-        if ((engineUses[engine] ?: 0) == 0) engine.release() else retiredEngines.add(engine)
-    }
-    DisposableEffect(Unit) {
-        onDispose {
-            editorClosed[0] = true
-            retireEngine(timerEngine)
-        }
-    }
+    var showGuide by remember { mutableStateOf(false) }          // (4.0) "How to film", from "Couldn't find the timer"
 
     // ---- the video player ----
     val exoPlayer = remember {
@@ -539,35 +509,12 @@ fun EditorScreen(request: EditorRequest, onClose: (Long?, Double?) -> Unit) {
         onDispose { exoPlayer.removeListener(listener) }
     }
 
-    // the system file picker (needs no storage permission). It is used instead of the photo picker because Android lets the app
-    // keep its permission to read the chosen video, so a saved session can be opened again after the app or the phone restarted.
-    // (3.1) a video imported before asks first (ReimportDialog). Cancel keeps the editor as it was. The video already open
-    // here doesn't ask: it is simply the same video.
-    var reimportAsk by remember { mutableStateOf<Pair<Uri, Footage>?>(null) }
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) {
-            SessionStore.keepAccess(context, uri)
-            scope.launch {
-                val known = findImportedBefore(context, uri)
-                if (analyzing) return@launch            // Find solves started meanwhile: never swap the video under it (invariant 1)
-                // (3.2-F) a single solve never opens here: it lives in the Gallery's Clips tab
-                if (known != null && known.isSingle) status = "That video is a single solve. Find it in the Gallery's Clips tab."
-                else if (known != null && known.id != footageId) reimportAsk = uri to known else videoUri = uri
-            }
-        }
-    }
-
     // when a video is chosen: load it into the player, then build the film strip
     LaunchedEffect(videoUri) {
         val uri = videoUri ?: return@LaunchedEffect
         footageId = null        // first of all: stop saving into the previous video's record while the lists below are cleared
         pendingMoves.clear()
         exportedAt = emptyList()
-        // the timer setup belongs to one video: a new video needs a new setup
-        retireEngine(timerEngine)
-        timerEngine = null
-        timerDebug = null
-        timerMessage = ""
         timerQuestion = null
         timerNotFound = false
         thumbs = emptyList()
@@ -581,13 +528,13 @@ fun EditorScreen(request: EditorRequest, onClose: (Long?, Double?) -> Unit) {
         scanReport = null
         scanned = false
         videoPuzzle = ""
-        videoCategory = ""
+        videoCube = ""
+        videoPlace = ""
         askPuzzleNew = false
         zoom = 1f
         videoScale = 1f
         videoOffX = 0f
         videoOffY = 0f
-        setupExpanded = true
         positionMs = 0L
         exoPlayer.setMediaItem(MediaItem.fromUri(uri))
         exoPlayer.prepare()
@@ -620,7 +567,6 @@ fun EditorScreen(request: EditorRequest, onClose: (Long?, Double?) -> Unit) {
                     hints = withContext(Dispatchers.IO) { try { SessionStore.loadHints(context, opened.footage.id) } catch (e: Exception) { emptyList() } }
                     scanned = opened.footage.lastScanMs > 0
                     if (opened.cuts.isNotEmpty()) {
-                        setupExpanded = false
                         openedNote = "Saved session: ${opened.cuts.size} cuts" +
                                 (if (opened.footage.lastScanMs > 0) ", found ${formatDate(opened.footage.lastScanMs)}" else "") +
                                 (if (opened.footage.lastScanMs > 0) "" else ". Press Find solves to find the other solves.")
@@ -628,7 +574,13 @@ fun EditorScreen(request: EditorRequest, onClose: (Long?, Double?) -> Unit) {
                     }
                 }
                 videoPuzzle = opened.footage.puzzle
-                videoCategory = opened.footage.category
+                videoCube = opened.footage.cube
+                videoPlace = opened.footage.place
+                // (4.0-H) its last scan in the background found no timer: say so at once (the solves are added by hand here)
+                timerNotFound = opened.footage.scanState == SCAN_NO_TIMER
+                knownCubes = withContext(Dispatchers.IO) {
+                    try { orderTags(SessionStore.listFootage(context).map { it.cube } + opened.cuts.map { it.cube }, emptyList()) } catch (e: Exception) { emptyList() }
+                }
                 footageId = opened.footage.id       // set last: from now on every change is saved
             }
             // (3.1-D) the filter stays as it was: its list is picked from this video's solves
@@ -640,14 +592,20 @@ fun EditorScreen(request: EditorRequest, onClose: (Long?, Double?) -> Unit) {
                 buildThumbnails(context, uri, dur, THUMB_COUNT) { p -> importProgress = 0.05f + 0.95f * p }
             }
             importProgress = 1f
-            // (3.2-B) a new video: ask which puzzle it is (once the progress window has gone)
+            // (3.2-B) a new video: ask which event it is (once the progress window has gone)
             if (opened?.isNew == true) askPuzzleNew = true
 
             status = openedNote ?: "Ready"
 
             // opened from a Gallery clip: select that solve and put the playhead just before it
             val seekTo = pendingSeek
-            if (seekTo != null) {
+            if (seekTo != null && request.atHint) {
+                // (4.0-G) opened from a hint in the Gallery: the playhead goes exactly where the editor's own "Go there" puts it
+                pendingSeek = null
+                val ms = (seekTo * 1000.0).toLong().coerceIn(0L, maxOf(0L, dur))
+                exoPlayer.seekTo(ms)
+                positionMs = ms
+            } else if (seekTo != null) {
                 pendingSeek = null
                 val nearest = cuts.indices.minByOrNull { Math.abs(cuts[it].stopSec - seekTo) }
                 if (nearest != null && Math.abs(cuts[nearest].stopSec - seekTo) < 0.5) selectedCut = nearest
@@ -655,37 +613,6 @@ fun EditorScreen(request: EditorRequest, onClose: (Long?, Double?) -> Unit) {
                 exoPlayer.seekTo(ms)
                 positionMs = ms
                 scrollToSelected = true
-            }
-
-            // the timer was set up on this video before: set it up again from the saved corners, so Find solves is ready
-            val savedSession = opened?.footage
-            val savedCorners = if (savedSession != null) SessionStore.timerCornersOf(savedSession) else null
-            if (savedSession != null && savedCorners != null && timerEngine == null) {
-                try {
-                    val frame = withContext(Dispatchers.IO) { grabFrame(context, uri, savedSession.timerFrameMs) }
-                    if (frame != null) {
-                        val res = withContext(Dispatchers.Default) { TimerVision.createSetup(frame, savedCorners, savedSession.timerTyped) }
-                        val restoredSetup = res.setup
-                        val restoredRef = res.reference
-                        if (restoredSetup != null && restoredRef != null) {
-                            timerEngine = withContext(Dispatchers.Default) { TimerEngine(restoredSetup, restoredRef) }
-                            timerMessage = "Saved backup setup restored. " + res.message
-                            timerDebug = null
-                            status = openedNote ?: "Ready"
-                        } else {
-                            timerMessage = "Couldn't use the saved backup setup (${res.message}). CubeCut still finds the timer by itself."
-                            status = openedNote ?: "Ready"
-                        }
-                    } else {
-                        timerMessage = "Couldn't restore the saved backup setup (no picture there). CubeCut still finds the timer by itself."
-                    }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    timerMessage = "Couldn't restore the saved backup setup: ${e.message ?: e.javaClass.simpleName}."
-                }
-            } else if (savedSession != null && savedCorners == null && savedSession.timerFrameMs >= 0) {
-                timerMessage = "The saved backup setup couldn't be read."
             }
         } catch (e: CancellationException) {
             throw e
@@ -698,26 +625,20 @@ fun EditorScreen(request: EditorRequest, onClose: (Long?, Double?) -> Unit) {
     }
 
     /** (3.2-B) Tags the whole video. A video setting (like the scramble switch), so no clip is marked `edited`. */
-    fun saveVideoTags(puzzle: String, category: String) {
+    fun saveVideoTags(puzzle: String) {
         videoPuzzle = puzzle
-        videoCategory = category
         val id = footageId ?: return
         scope.launch {
             withContext(Dispatchers.IO) {
-                try { SessionStore.updateFootageTags(context, id, puzzle, category) } catch (e: Exception) { }
+                try { SessionStore.updateFootageTags(context, id, puzzle) } catch (e: Exception) { }
             }
         }
     }
 
-    // version 1.x saved one timer setup for the whole app (since 3.0.0 the setup is saved per video in SessionStore);
-    // remove the files that old version left behind
-    LaunchedEffect(Unit) {
-        withContext(Dispatchers.IO) { TimerStore.clear(context) }
-    }
-
     // version 3: every change to the cuts or the settings is saved on the phone (after a short pause, so a burst of edits is one write)
-    LaunchedEffect(footageId, cuts.toList(), beforePad, afterPad, scrambleAll) {
+    LaunchedEffect(footageId, cuts.toList(), beforePad, afterPad, scrambleAll, staleCuts) {
         val id = footageId ?: return@LaunchedEffect
+        if (staleCuts || AnalysisQueue.isBusy(id)) return@LaunchedEffect      // (4.0-B) the scan saves; these cuts are reloaded after it
         delay(400)
         val snapshot = cuts.toList()
         val before = beforePad
@@ -830,159 +751,85 @@ fun EditorScreen(request: EditorRequest, onClose: (Long?, Double?) -> Unit) {
         keepTimelineOn(ms)
     }
 
-    // opens the full-screen "Set up timer" helper on the picture under the playhead
-    fun openTimerSetup() {
-        val uri = videoUri
-        val atMs = positionMs
-        if (uri != null) {
-            exoPlayer.pause()
-            scope.launch {
-                val bmp = withContext(Dispatchers.IO) { grabFrame(context, uri, atMs) }
-                if (bmp != null) {
-                    setupMessage = ""
-                    setupAtMs = atMs
-                    setupFrame = bmp
-                } else {
-                    timerMessage = "Couldn't read a picture here"
-                }
-            }
-        }
-    }
-
-    // the real work behind the "Find solves" button (only called after the user pressed Continue). (3.3-C) CubeCut finds the timer itself;
-    // a setup by hand is the backup, used only when it finds none (ADR-0017). [near] = the number the user chose when it asked.
+    // the "Find solves" button (only called after the user pressed Continue). (4.0-B) The scan runs in AnalysisQueue: this saves the
+    // list as it is now, puts the video in the queue, and the effect below takes the result back. [near] = the number the user chose
+    // when two ran.
     fun runFindSolves(near: Area? = null) {
-        val uri = videoUri
-        val engine = timerEngine
-        val dur = durationMs
-        if (uri != null && openCvReady && dur > 0 && !analyzing) {
-            exoPlayer.pause()
-            scope.launch {
-                if (engine != null) startUsing(engine)  // the backup reads with the timer engine (see stopUsing in finally)
-                analyzing = true
-                timerNotFound = false
-                timerQuestion = null
-                setupExpanded = false                   // fold the Setup box away as soon as the scan starts
-                cancelScan = false
-                analysisDone = 0
-                analysisTotal = 100
-                analysisStatus = "Starting..."
-                AnalysisService.start(context)          // keeps the work alive while you use other apps
-                var finishedText: String? = null
+        val id = footageId ?: run { analysisStatus = "This video couldn't be saved, so it can't be scanned."; return }
+        if (videoUri == null || durationMs <= 0 || analyzing) return
+        exoPlayer.pause()
+        timerNotFound = false
+        timerQuestion = null
+        staleCuts = true                        // from now on the scan's result counts, not this list
+        val snapshot = cuts.toList()
+        val moves = HashMap(pendingMoves)
+        pendingMoves.clear()
+        scope.launch {
+            val f = withContext(Dispatchers.IO) {
                 try {
-                    val started = System.currentTimeMillis()
-                    var withBackup = false
-                    val auto = withContext(Dispatchers.Default) {
-                        analyzeByItself(
-                            context, uri, dur, near,
-                            onProgress = { finding, percent ->
-                                analysisDone = percent
-                                analysisTotal = 100
-                                analysisStatus = if (finding) "Looking for the timer..." else "Reading the timer along the video: $percent%"
-                                AnalysisService.update(context, percent, 100)
-                            },
-                            isCancelled = { cancelScan || !isActive }
-                        )
-                    }
-                    // two numbers run: ask, unless a backup was set up, which answers it
-                    if (auto.choices.isNotEmpty() && engine == null) {
-                        val picture = withContext(Dispatchers.IO) { grabFrame(context, uri, (auto.choices[0].t * 1000).toLong()) }
-                        if (picture != null) {
-                            timerQuestion = TimerQuestion(auto.choices, picture)
-                            throw NeedsUser("Which number is your timer?")
-                        }
-                    }
-                    val report = auto.scan ?: if (engine != null) withContext(Dispatchers.Default) {
-                        withBackup = true
-                        SolveAnalyzer.analyze(
-                            context, uri, dur, engine,
-                            onProgress = { done, total ->
-                                analysisDone = done
-                                analysisTotal = total
-                                analysisStatus = "Reading the timer along the video: ${done * 100 / maxOf(total, 1)}%"
-                                AnalysisService.update(context, done, total)
-                            },
-                            isCancelled = { cancelScan || !isActive }
-                        )
-                    } else {
-                        timerNotFound = true
-                        throw NeedsUser("Couldn't find the timer.")
-                    }
-                    // only its place is remembered (for the picture in the Edit window): the next scan finds it again
-                    val numbers = auto.numbers
-                    if (numbers != null) footageId?.let { id ->
-                        withContext(Dispatchers.IO) { try { SessionStore.saveFoundTimer(context, id, numbers) } catch (e: Exception) { } }
-                    }
-                    // a re-scan keeps what you changed: see mergeRescan (RescanMerge.kt)
-                    val saved = cuts.toList()
-                    val found = report.solves.map { r -> normalizeIncluded(CutItem(r.stopSec, r.timeText, r.include, r.note, scrambleAll)) }
-                    val exportedStops: List<Double> = footageId?.let { id ->
-                        withContext(Dispatchers.IO) {
-                            try { SessionStore.loadExports(context, id).map { it.stopSec } } catch (e: Exception) { emptyList() }
-                        }
-                    } ?: emptyList()
-                    val merged = mergeRescan(saved, found, exportedStops)
-                    cuts.clear()
-                    rowBoxes.clear()
-                    selectedCut = -1
-                    cuts.addAll(merged.cuts)
-                    scanReport = report
-                    val firstScan = !scanned            // (3.1) hand-added solves alone don't make this a re-scan
-                    scanned = true
-                    footageId?.let { id ->
-                        withContext(Dispatchers.IO) { try { SessionStore.markScanned(context, id) } catch (e: Exception) { } }
-                    }
-                    // (3.3-C) where a solve may be missing; what was dismissed before stays away
-                    hints = mergeHints(hints, hintsOf(report))
-                    undoHint = null
-                    footageId?.let { id ->
-                        val now = hints
-                        withContext(Dispatchers.IO) { try { SessionStore.saveHints(context, id, now) } catch (e: Exception) { } }
-                    }
-                    val maybeMissed = hintsToShow(hints, merged.cuts).size
-                    val seconds = (System.currentTimeMillis() - started) / 1000
-                    // counted exactly like the list: every real solve, and every cut the "Only solves to check" switch would show
-                    // (the scan's notes AND the timing checks, after the merge)
-                    val nowChecks = checkCuts(merged.cuts, computeClips(merged.cuts, beforePad.toDouble(), afterPad.toDouble(), dur / 1000.0))
-                    val solveCount = merged.cuts.count { !isLeftover(it) }
-                    val toCheck = merged.cuts.indices.count { merged.cuts[it].noteNeedsCheck() || nowChecks.warnings.containsKey(it) }
-                    freezeList(nowChecks.warnings)      // (3.1-D) the cuts were replaced: the filtered list is picked again
-                    analysisStatus = if (saved.isEmpty()) {
-                        "Done in ${seconds}s: $solveCount solves, $toCheck to check" + (if (maybeMissed > 0) ", $maybeMissed maybe missed" else "")
-                    } else {
-                        (if (firstScan) "Done" else "Re-scan done") + " in ${seconds}s: " + merged.summary() + (if (toCheck > 0) ". $toCheck to check" else "") +
-                                (if (maybeMissed > 0) ". $maybeMissed maybe missed" else "")
-                    }
-                    if (withBackup) analysisStatus += ". Read with your backup setup."
-                    finishedText = analysisStatus
-                    setupExpanded = cuts.isEmpty()      // fold the Setup box away once it has done its job
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: ScanCancelled) {
-                    analysisStatus = "Cancelled."
-                } catch (e: NeedsUser) {
-                    analysisStatus = e.message ?: ""
-                    finishedText = analysisStatus
+                    SessionStore.saveSession(context, id, snapshot, beforePad, afterPad, scrambleAll, moves)
+                    SessionStore.getFootage(context, id)
                 } catch (e: Exception) {
-                    analysisStatus = "Find solves stopped: ${e.message ?: e.javaClass.simpleName}"
-                } finally {
-                    analyzing = false
-                    AnalysisService.stop(context)
-                    if (engine != null) stopUsing(engine)       // the scan has really stopped reading by now (also when the editor was closed)
+                    null
                 }
-                finishedText?.let { AnalysisService.notifyDone(context, it) }
             }
+            if (f == null) {
+                staleCuts = false
+                for ((from, to) in moves) pendingMoves[from] = to
+                analysisStatus = "Couldn't save the list first, so Find solves didn't start."
+                return@launch
+            }
+            analysisStatus = ""
+            AnalysisQueue.enqueue(context, f, near)
         }
     }
 
-    // (3.3-A, debug builds) the scan report: tries the setup, the reading and Find solves WITHOUT touching the list or this editor's timer
-    // engine, then compares with [truth] (see ScanReport.kt). It sets `analyzing`, so nothing else reads the video meanwhile.
+    // (4.0-B) a scan of this video ended: load what it saved, and say how it went. Also when the video is opened after its scan
+    // ended elsewhere (then it shows the question or "Couldn't find the timer" here too). Each scan is taken back once (handledRun).
+    val scanJob = AnalysisQueue.jobOf(footageId)
+    var handledRun by remember { mutableStateOf(-1) }
+    LaunchedEffect(footageId, scanJob?.run, scanJob?.state) {
+        val id = footageId ?: return@LaunchedEffect
+        val job = scanJob ?: return@LaunchedEffect
+        if (job.state.isActive) {
+            staleCuts = true
+            return@LaunchedEffect
+        }
+        if (handledRun == job.run) return@LaunchedEffect
+        handledRun = job.run
+        val outcome = job.outcome
+        if (job.state == ScanState.DONE) {
+            val loaded = withContext(Dispatchers.IO) {
+                try { Pair(SessionStore.loadCuts(context, id), SessionStore.loadHints(context, id)) } catch (e: Exception) { null }
+            }
+            if (footageId != id) return@LaunchedEffect          // another video was opened meanwhile
+            if (loaded != null) {
+                pendingMoves.clear()
+                cuts.clear()
+                rowBoxes.clear()
+                selectedCut = -1
+                cuts.addAll(loaded.first)
+                hints = loaded.second
+                undoHint = null
+                freezeList(checkCuts(cuts, computeClips(cuts, beforePad.toDouble(), afterPad.toDouble(), durationMs / 1000.0)).warnings)
+            }
+            scanReport = outcome?.report
+            scanned = true
+        }
+        timerNotFound = job.state == ScanState.NO_TIMER
+        timerQuestion = if (job.state == ScanState.ASKS) outcome?.question else null
+        analysisStatus = outcome?.text ?: ""
+        staleCuts = false
+    }
+
+    // (3.3-A, debug builds) the scan report: finds the timer, reads it and finds solves WITHOUT touching the list, then compares with
+    // [truth] (see ScanReport.kt). It sets `reportRunning`, so nothing else reads the video from here meanwhile.
     fun runScanReport(truth: GroundTruth, videoName: String) {
         val uri = videoUri
         val dur = durationMs
-        if (uri == null || dur <= 0 || analyzing) return
+        if (uri == null || dur <= 0 || analyzing || AnalysisQueue.anyBusy) return
         exoPlayer.pause()
-        analyzing = true
+        reportRunning = true
         scope.launch {
             cancelScan = false
             analysisDone = 0
@@ -1005,7 +852,7 @@ fun EditorScreen(request: EditorRequest, onClose: (Long?, Double?) -> Unit) {
             } catch (e: Exception) {
                 analysisStatus = "Scan report stopped: ${e.message ?: e.javaClass.simpleName}"
             } finally {
-                analyzing = false
+                reportRunning = false
             }
         }
     }
@@ -1308,7 +1155,7 @@ fun EditorScreen(request: EditorRequest, onClose: (Long?, Double?) -> Unit) {
     // opened from a Gallery clip: once the list has been laid out, scroll so the selected row is in view
     LaunchedEffect(scrollToSelected) {
         if (!scrollToSelected) return@LaunchedEffect
-        delay(250)                                  // let the screen settle (the Setup box folds away)
+        delay(250)                                  // let the screen settle
         var tries = 0
         while (tries < 30) {
             val i = selectedCut
@@ -1328,14 +1175,15 @@ fun EditorScreen(request: EditorRequest, onClose: (Long?, Double?) -> Unit) {
     // back to the Gallery: save the latest edits first (the autosave waits a moment), then close the editor
     // [showSolve]: the Gallery opens that solve's clip in the viewer (the View button); null = the Footage tab, pointing out this video
     fun leaveToGallery(showSolve: Int? = null) {
-        if (analyzing) {
-            status = "Find solves is running. Let it finish or cancel it first."
+        if (reportRunning) {
+            status = "The scan report is running. Let it finish or cancel it first."
             return
         }
         val openSec = if (showSolve != null) cuts.getOrNull(showSolve)?.stopSec else null     // the solve to show in the Gallery
         scope.launch {
             val id = footageId
-            if (id != null) {
+            // (4.0-B) a scan of this video goes on in the background and saves its own result: this list is from before it
+            if (id != null && !staleCuts && !AnalysisQueue.isBusy(id)) {
                 val snapshot = cuts.toList()
                 val before = beforePad
                 val after = afterPad
@@ -1382,10 +1230,8 @@ fun EditorScreen(request: EditorRequest, onClose: (Long?, Double?) -> Unit) {
                     Text(statusText, style = MaterialTheme.typography.bodySmall, maxLines = 2)
                 }
                 Spacer(Modifier.width(4.dp))
-                TextButton(onClick = { leaveToGallery() }, enabled = !analyzing) { Text("Gallery") }
-                Button(onClick = {
-                    picker.launch(arrayOf("video/*"))
-                }, enabled = !analyzing) { Text("Import video") }
+                // (4.0-C) no Import video here any more: videos are imported in the Gallery, and scanned in the background
+                Button(onClick = { leaveToGallery() }, enabled = !reportRunning) { Text("Gallery") }
             }
             Spacer(Modifier.height(6.dp))
 
@@ -1542,7 +1388,8 @@ fun EditorScreen(request: EditorRequest, onClose: (Long?, Double?) -> Unit) {
                         style = MaterialTheme.typography.bodySmall,
                         modifier = Modifier.weight(1f)
                     )
-                    TextButton(onClick = { undoDelete() }) { Text("Undo") }
+                    // (4.0) not while this video is scanned: the list isn't saved then, and the scan's result replaces it
+                    TextButton(onClick = { undoDelete() }, enabled = !analyzing) { Text("Undo") }
                 }
             }
             val dismissedHint = undoHint
@@ -1650,197 +1497,17 @@ fun EditorScreen(request: EditorRequest, onClose: (Long?, Double?) -> Unit) {
             ) {
                 val report = scanReport
 
-                // ===== Setup box: the timer (the heart of the app now) and the clip buffers; folds away =====
-                val engineNow = timerEngine
-                Card(Modifier.fillMaxWidth()) {
-                    Column(Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
-                        // the header row is always visible; tap it to open or close the box
-                        Row(
-                            Modifier
-                                .fillMaxWidth()
-                                .clickable { setupExpanded = !setupExpanded },
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Box(
-                                Modifier
-                                    .size(12.dp)
-                                    .background(if (timerNotFound) AppColors.check else AppColors.keep, CircleShape)
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Text(
-                                if (setupExpanded) "Setup: timer, extra time and puzzle"
-                                else tagLabel(videoPuzzle, videoCategory).let { if (it.isEmpty()) "" else "$it \u00B7 " } +
-                                        (if (timerNotFound) "Timer not found" else "Finds the timer") +
-                                        " \u00B7 ${"%.1f".format(beforePad)} s before \u00B7 ${"%.1f".format(afterPad)} s after",
-                                style = if (setupExpanded) MaterialTheme.typography.titleSmall else MaterialTheme.typography.bodySmall,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f)
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Text(if (setupExpanded) "Hide \u25B2" else "Change \u25BC", style = MaterialTheme.typography.labelLarge)
-                        }
-
-                        if (setupExpanded) {
-                            Column {
-                                Spacer(Modifier.height(8.dp))
-                                Text("1. Timer", style = MaterialTheme.typography.titleSmall)
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text(
-                                        "CubeCut finds the timer by itself",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    InfoButton(
-                                        "Timer",
-                                        listOf(
-                                            "Just press Find solves.",
-                                            "Keep the timer in view and readable, also while it runs.",
-                                            "Film with a fixed camera. A small bump is fine.",
-                                            "It reads csTimer-like digits and QiYi-like displays."
-                                        )
-                                    )
-                                }
-                                // the old way, small: only used when no timer is found (ADR-0017, to be removed in 4.0)
-                                TextButton(onClick = { backupOpen = !backupOpen }, contentPadding = PaddingValues(0.dp)) {
-                                    Text(
-                                        (if (engineNow != null) "Backup: set up by hand (${engineNow.decimals} decimals)" else "Backup: set up by hand") +
-                                                (if (backupOpen) " \u25B2" else " \u25BC"),
-                                        style = MaterialTheme.typography.labelMedium
-                                    )
-                                }
-                                if (backupOpen) BulletLines(
-                                    listOf(
-                                        "Only used when CubeCut finds no timer.",
-                                        "Pause on a finished time, like 12.412. Not 0.000, no hand in front."
-                                    )
-                                )
-                                if (backupOpen) Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    if (engineNow == null) {
-                                        OutlinedButton(
-                                            onClick = { openTimerSetup() },
-                                            enabled = videoUri != null && openCvReady && !analyzing
-                                        ) { Text("Set up by hand") }
-                                    } else {
-                                        OutlinedButton(
-                                            onClick = { openTimerSetup() },
-                                            enabled = videoUri != null && openCvReady && !analyzing
-                                        ) { Text("Set up again") }
-                                    }
-                                    if (engineNow != null) OutlinedButton(          // it tests a setup by hand
-                                        onClick = {
-                                            val uri = videoUri
-                                            val engine = timerEngine
-                                            val atMs = positionMs
-                                            if (uri != null && engine != null) {
-                                                scope.launch {
-                                                    timerMessage = "Reading..."
-                                                    // counted in from the start: a new setup made while the picture loads must not free this engine
-                                                    startUsing(engine)
-                                                    try {
-                                                        val bmp = withContext(Dispatchers.IO) { grabFrame(context, uri, atMs) }
-                                                        if (bmp == null) {
-                                                            timerMessage = "Couldn't read a picture here"
-                                                        } else {
-                                                            val res = withContext(Dispatchers.Default) { engine.readFrame(bmp) }
-                                                            timerMessage = res.message
-                                                            timerDebug = res.debug
-                                                        }
-                                                    } finally {
-                                                        stopUsing(engine)
-                                                    }
-                                                }
-                                            }
-                                        },
-                                        enabled = videoUri != null && timerEngine != null && !analyzing
-                                    ) { Text("Read timer here") }
-                                }
-                                if (backupOpen && engineNow != null) {
-                                    OutlinedButton(
-                                        onClick = {
-                                            retireEngine(timerEngine)
-                                            timerEngine = null
-                                            timerDebug = null
-                                            timerMessage = "Backup removed. Your solves stay."
-                                            footageId?.let { id ->
-                                                scope.launch {
-                                                    withContext(Dispatchers.IO) { try { SessionStore.clearTimerSetup(context, id) } catch (e: Exception) { } }
-                                                }
-                                            }
-                                        },
-                                        enabled = !analyzing && !setupBusy
-                                    ) { Text("Remove the backup") }
-                                }
-                                if (backupOpen && timerMessage.isNotEmpty()) {
-                                    Spacer(Modifier.height(8.dp))
-                                    InfoNote(timerMessage, kind = kindOfMessage(timerMessage))
-                                }
-                                val debugPicture = timerDebug
-                                if (backupOpen && debugPicture != null) {
-                                    Image(
-                                        bitmap = debugPicture.asImageBitmap(),
-                                        contentDescription = null,
-                                        modifier = Modifier.height(56.dp)
-                                    )
-                                }
-
-                                Spacer(Modifier.height(12.dp))
-                                Text("2. Extra time around the solve", style = MaterialTheme.typography.titleSmall)
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text("Before the solve: ${"%.1f".format(beforePad)} s", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
-                                    InfoButton(
-                                        "Before the solve",
-                                        listOf("Used when the scramble is left out.", "The clip starts this long before the timer started.")
-                                    )
-                                }
-                                Slider(value = beforePad, onValueChange = { beforePad = it }, valueRange = 0f..8f, steps = 15)
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text("After the solve: ${"%.1f".format(afterPad)} s", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
-                                    InfoButton(
-                                        "After the solve",
-                                        listOf("Every clip ends this long after the final time first shows.")
-                                    )
-                                }
-                                Slider(value = afterPad, onValueChange = { afterPad = it }, valueRange = 0f..8f, steps = 15)
-
-                                // (3.2-B) the puzzle of the whole video; odd solves are unticked on their cards below
-                                Spacer(Modifier.height(12.dp))
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text("3. Puzzle for this video", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
-                                    InfoButton(
-                                        "Puzzle for this video",
-                                        listOf(
-                                            "Every clip of this video gets this tag.",
-                                            "Mixed puzzles? Untick the odd solves below.",
-                                            "Then tag those clips in the Gallery."
-                                        )
-                                    )
-                                }
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    val videoTag = tagLabel(videoPuzzle, videoCategory)
-                                    Text(videoTag.ifEmpty { "Not tagged" }, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
-                                    OutlinedButton(onClick = { tagVideoWindow = true }, enabled = footageId != null) {
-                                        Text(if (videoTag.isEmpty()) "Set puzzle" else "Change")
-                                    }
-                                }
-                                // (the scramble switch for all clips is not here: it sits under Add a missed solve, next to the check filter)
-                            }
-                        }
-                    }
-                }
-
-                // ===== Find solves: right under the box it depends on (a re-run doesn't need the box opened) =====
-                Spacer(Modifier.height(6.dp))
+                // ===== Find solves: at the top of the list (4.0: the Setup box is gone; padding and tags are set in the Gallery) =====
+                // (4.0-B) the progress is the queue's (or the scan report's)
+                val progressPercent = if (reportRunning) (if (analysisTotal > 0) analysisDone * 100 / analysisTotal else 0) else ((scanJob?.done ?: 0f) * 100).toInt()
+                val waitingInQueue = !reportRunning && scanJob?.state == ScanState.WAITING
                 Button(
                     onClick = { showFindConfirm = true },
-                    enabled = videoUri != null && openCvReady && durationMs > 0 && !analyzing && !importing,
+                    enabled = videoUri != null && durationMs > 0 && !analyzing && !importing,
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
-                        if (analyzing) "Working... ${if (analysisTotal > 0) analysisDone * 100 / analysisTotal else 0}%"
+                        if (analyzing) "Working... $progressPercent%"
                         // (3.1) "again" only after a real scan: solves added by hand don't count
                         else if (scanned) "Find solves again" else "Find solves"
                     )
@@ -1853,7 +1520,7 @@ fun EditorScreen(request: EditorRequest, onClose: (Long?, Double?) -> Unit) {
                 }
 
                 if (analyzing) {
-                    val fraction = if (analysisTotal > 0) analysisDone.toFloat() / analysisTotal else 0f
+                    val fraction = progressPercent / 100f
                     val shown by animateFloatAsState(targetValue = fraction, label = "findSolvesProgress")
                     Spacer(Modifier.height(6.dp))
                     Card(
@@ -1863,7 +1530,7 @@ fun EditorScreen(request: EditorRequest, onClose: (Long?, Double?) -> Unit) {
                         Column(Modifier.padding(12.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text(
-                                    "Finding solves...",
+                                    if (reportRunning) "Scan report..." else if (waitingInQueue) "Waiting for other videos..." else "Finding solves...",
                                     style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.Bold,
                                     modifier = Modifier.weight(1f)
@@ -1884,11 +1551,15 @@ fun EditorScreen(request: EditorRequest, onClose: (Long?, Double?) -> Unit) {
                             Spacer(Modifier.height(6.dp))
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text(
-                                    "You can use other apps meanwhile. A notification shows progress.",
+                                    if (reportRunning) "Your list doesn't change."
+                                    else (if (scanJob?.finding == true) "Looking for the timer. " else if (waitingInQueue) "" else "Reading the timer. ") +
+                                            "You can leave the editor or use other apps. A notification shows progress.",
                                     style = MaterialTheme.typography.bodySmall,
                                     modifier = Modifier.weight(1f)
                                 )
-                                TextButton(onClick = { cancelScan = true }) { Text("Cancel") }
+                                TextButton(onClick = {
+                                    if (reportRunning) cancelScan = true else footageId?.let { AnalysisQueue.cancel(it) }
+                                }) { Text("Cancel") }
                             }
                         }
                     }
@@ -1903,7 +1574,9 @@ fun EditorScreen(request: EditorRequest, onClose: (Long?, Double?) -> Unit) {
                         InfoNote(
                             kind = NoteKind.CHECK,
                             title = "Couldn't find the timer",
-                            text = "No number was seen that runs and then stops."
+                            text = "No number was seen that runs and then stops.",
+                            action = "How to film",
+                            onAction = { showGuide = true }
                         )
                         Spacer(Modifier.height(8.dp))
                         Text("What to try", style = MaterialTheme.typography.labelLarge)
@@ -1912,11 +1585,9 @@ fun EditorScreen(request: EditorRequest, onClose: (Long?, Double?) -> Unit) {
                             listOf(
                                 "Is the timer in view and readable while it runs?",
                                 "Put the playhead on the first frame of a final time and tap Add a missed solve.",
-                                "Or pause on a finished time and use the backup."
+                                "Some timers aren't read yet: add their solves this way."
                             )
                         )
-                        Spacer(Modifier.height(6.dp))
-                        TextButton(onClick = { openTimerSetup() }, enabled = openCvReady) { Text("Backup: set up by hand") }
                     }
                 } else if (cuts.isEmpty() && !analyzing && report == null) {
                     InfoNote(
@@ -1979,7 +1650,7 @@ fun EditorScreen(request: EditorRequest, onClose: (Long?, Double?) -> Unit) {
                     // every check marked as looked at in one go (on its own line, apart from the filter switch)
                     val canClear = cuts.indices.count { needsCheck(it) && !cuts[it].reviewed }
                     if (canClear > 0) {
-                        OutlinedButton(onClick = { showClearChecks = true }) { Text("Mark all $canClear as checked") }
+                        OutlinedButton(onClick = { showClearChecks = true }, enabled = !analyzing) { Text("Mark all $canClear as checked") }
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
@@ -1998,7 +1669,8 @@ fun EditorScreen(request: EditorRequest, onClose: (Long?, Double?) -> Unit) {
                                 "Check: needs a look. Fix it, or tap It's fine.",
                                 "Only solves to check: fixed solves stay, marked ✓, until you switch it off.",
                                 "Maybe a missed solve? Go there, find the final time, tap Add a missed solve.",
-                                "To export, choose clips in the Gallery."
+                                "To export, choose clips in the Gallery.",
+                                SCAN_MISTAKES
                             )
                         )
                     }
@@ -2088,9 +1760,8 @@ fun EditorScreen(request: EditorRequest, onClose: (Long?, Double?) -> Unit) {
                                                     clip.withScramble -> "with scramble"
                                                     else -> "solve only"
                                                 }
-                                                isLeftover(item) -> "  \u00B7  not a clip"
                                                 else -> ""
-                                            } + (if (item.beforePad != null || item.afterPad != null) "  \u00B7  own extra time" else "")
+                                            } + (if (item.beforePad != null || item.afterPad != null) "  \u00B7  own padding" else "")
                                             Text(
                                                 detail,
                                                 style = MaterialTheme.typography.bodySmall,
@@ -2102,14 +1773,19 @@ fun EditorScreen(request: EditorRequest, onClose: (Long?, Double?) -> Unit) {
                                         Spacer(Modifier.width(6.dp))
                                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                                             // this clip's scramble: in (blue) or out (grey, crossed out). Counts as an edit, so a re-scan keeps it
-                                            ScrambleButton(on = item.includeScramble, enabled = !analyzing && !isLeftover(item)) {
+                                            ScrambleButton(on = item.includeScramble, enabled = !analyzing) {
                                                 if (index in cuts.indices) {
                                                     cuts[index] = cuts[index].copy(includeScramble = !cuts[index].includeScramble, edited = true)
                                                 }
                                             }
+                                            // (4.0) locked while this video is scanned, like the rest of the row: a change made then
+                                            // isn't saved, and the scan's result replaces the list when it ends. Its pale background
+                                            // barely changes when off, so the text fades too.
                                             RowButton(
                                                 if (item.timeText.isEmpty()) "Add time" else "Edit",
-                                                MaterialTheme.colorScheme.surfaceContainerHighest, MaterialTheme.colorScheme.onSurface
+                                                MaterialTheme.colorScheme.surfaceContainerHighest,
+                                                MaterialTheme.colorScheme.onSurface.copy(alpha = if (analyzing) 0.38f else 1f),
+                                                enabled = !analyzing
                                             ) {
                                                 selectedCut = index
                                                 editIndex = index
@@ -2123,18 +1799,18 @@ fun EditorScreen(request: EditorRequest, onClose: (Long?, Double?) -> Unit) {
                                             DeleteButton(enabled = !analyzing) { requestDelete(index) }
                                         }
                                     }
-                                    // (3.2-B) "not this puzzle": ticked = the solve follows the video's tag. Unticking it leaves it not
+                                    // (3.2-B) "not this event": ticked = the solve follows the video's tag. Unticking it leaves it not
                                     // tagged (tag it in the Gallery). Both count as an edit, so a re-scan keeps them.
-                                    val videoTag = tagLabel(videoPuzzle, videoCategory)
+                                    val videoTag = videoPuzzle
                                     // a solve tagged the same as the video counts as following it (normalizeClipTag)
-                                    val ownTag = !followsVideoTags(item.puzzle, item.category, videoPuzzle, videoCategory)
-                                    if (!isLeftover(item) && (videoTag.isNotEmpty() || ownTag)) {
+                                    val ownTag = !followsVideoTag(item.puzzle, videoPuzzle)
+                                    if (videoTag.isNotEmpty() || ownTag) {
                                         fun toggleTag() {
                                             if (analyzing || index !in cuts.indices) return
                                             val c = cuts[index]
-                                            val follows = followsVideoTags(c.puzzle, c.category, videoPuzzle, videoCategory)
-                                            cuts[index] = if (follows) c.copy(puzzle = NO_TAG, category = NO_TAG, edited = true)
-                                            else c.copy(puzzle = "", category = "", edited = true)
+                                            val follows = followsVideoTag(c.puzzle, videoPuzzle)
+                                            cuts[index] = if (follows) c.copy(puzzle = NO_TAG, edited = true)
+                                            else c.copy(puzzle = "", edited = true)
                                         }
                                         Row(
                                             Modifier.clickable(enabled = !analyzing) { toggleTag() }.padding(top = 2.dp),
@@ -2147,10 +1823,9 @@ fun EditorScreen(request: EditorRequest, onClose: (Long?, Double?) -> Unit) {
                                             Text(
                                                 when {
                                                     !ownTag -> videoTag
-                                                    item.puzzle == NO_TAG && item.category == NO_TAG ->
+                                                    item.puzzle == NO_TAG ->
                                                         if (videoTag.isEmpty()) "Not tagged" else "Not $videoTag. Tag it in the Gallery."
-                                                    else -> tagLabel(resolveTag(item.puzzle, videoPuzzle), resolveTag(item.category, videoCategory))
-                                                        .ifEmpty { "not tagged" } + " (own tag)"
+                                                    else -> resolveTag(item.puzzle, videoPuzzle).ifEmpty { "not tagged" } + " (own tag)"
                                                 },
                                                 style = MaterialTheme.typography.bodySmall,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -2162,10 +1837,6 @@ fun EditorScreen(request: EditorRequest, onClose: (Long?, Double?) -> Unit) {
                                     if (item.timeText.isEmpty()) {
                                         Text(highlightCheck("No time yet. Tap Add time."), style = MaterialTheme.typography.bodySmall)
                                     }
-                                    if (isLeftover(item)) {
-                                        Text("Left over from before the video. Not a clip.", style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    }
                                     val warning = checks.warnings[index]
                                     if (warning != null) Text(highlightCheck("check: $warning"), style = MaterialTheme.typography.bodySmall)
                                     if (item.noteNeedsCheck()) {
@@ -2173,27 +1844,12 @@ fun EditorScreen(request: EditorRequest, onClose: (Long?, Double?) -> Unit) {
                                     }
                                     // (3.1-D) in the frozen check list but no longer flagged: say so instead of hiding the card
                                     if (onlyCheck && !needsCheck(index)) {
-                                        Text(
-                                            if (item.reviewed) "✓  Checked" else "✓  Fixed",
-                                            color = AppColors.keep,
-                                            style = MaterialTheme.typography.labelLarge,
-                                            fontWeight = FontWeight.SemiBold
-                                        )
+                                        CheckedMark(if (item.reviewed) "✓  Checked" else "✓  Fixed")
                                     }
                                     // it was looked at and is fine: stop flagging it
                                     if (needsCheck(index) && !item.reviewed) {
                                         Spacer(Modifier.height(4.dp))
-                                        Text(
-                                            "\u2713  It's fine",
-                                            color = AppColors.check,
-                                            style = MaterialTheme.typography.labelLarge,
-                                            fontWeight = FontWeight.SemiBold,
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(16.dp))
-                                                .border(1.dp, AppColors.check, RoundedCornerShape(16.dp))
-                                                .clickable { checkCut(index) }
-                                                .padding(horizontal = 12.dp, vertical = 4.dp)
-                                        )
+                                        ItsFineButton(onClick = { checkCut(index) }, enabled = !analyzing)
                                     }
                                 }
                             }
@@ -2207,6 +1863,12 @@ fun EditorScreen(request: EditorRequest, onClose: (Long?, Double?) -> Unit) {
                             style = MaterialTheme.typography.bodySmall
                         )
                     }
+                    Text(
+                        SCAN_MISTAKES,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 6.dp)
+                    )
                 }
             }
 
@@ -2241,6 +1903,9 @@ fun EditorScreen(request: EditorRequest, onClose: (Long?, Double?) -> Unit) {
             )
         }
 
+        // ===== (4.0) how to film, from "Couldn't find the timer" =====
+        if (showGuide) FilmingGuide(onDismiss = { showGuide = false })
+
         // ===== mark every check as looked at =====
         if (showClearChecks) {
             val n = cuts.indices.count { needsCheck(it) && !cuts[it].reviewed }
@@ -2274,12 +1939,7 @@ fun EditorScreen(request: EditorRequest, onClose: (Long?, Double?) -> Unit) {
                 videoUri = videoUri,
                 durationSec = durationMs / 1000.0,
                 listSolves = { expectedFromCuts(cuts) },
-                loadAttempt = {
-                    val id = footageId
-                    if (id == null) null
-                    else withContext(Dispatchers.IO) { try { lastSetupAttempt(context, id) } catch (e: Exception) { null } }
-                },
-                canRun = videoUri != null && openCvReady && durationMs > 0 && !analyzing && !importing && !setupBusy,
+                canRun = videoUri != null && durationMs > 0 && !analyzing && !importing && !AnalysisQueue.anyBusy,
                 result = scanToolResult,
                 onResultClose = { scanToolResult = null },
                 onRun = { truth, name -> runScanReport(truth, name) }
@@ -2294,7 +1954,12 @@ fun EditorScreen(request: EditorRequest, onClose: (Long?, Double?) -> Unit) {
             TimerQuestionDialog(
                 question = q,
                 onChoose = { timerQuestion = null; runFindSolves(it.box) },
-                onByHand = { timerQuestion = null; openTimerSetup() },
+                onNeither = {                           // the solves are added by hand then
+                    timerQuestion = null
+                    timerNotFound = true
+                    analysisStatus = ""
+                    footageId?.let { AnalysisQueue.settleWithoutTimer(context, it) }
+                },
                 onDismiss = { timerQuestion = null; analysisStatus = "Cancelled." }
             )
         }
@@ -2310,7 +1975,7 @@ fun EditorScreen(request: EditorRequest, onClose: (Long?, Double?) -> Unit) {
                             "CubeCut finds the timer and reads it along the whole video. About $estMin min (an estimate).",
                             listOf(
                                 "You can use other apps meanwhile. A notification shows progress.",
-                                "Don't close CubeCut from your recent apps. That stops it.",
+                                "It goes on if you close CubeCut from your recent apps.",
                                 "You can cancel any time."
                             )
                         )
@@ -2510,37 +2175,31 @@ fun EditorScreen(request: EditorRequest, onClose: (Long?, Double?) -> Unit) {
             )
         }
 
-        // ===== (3.2-B) the video's puzzle: from the Setup box, or asked once when a video is imported for the first time =====
-        if ((tagVideoWindow || askPuzzleNew) && footageId != null && !importing) {
-            val asking = !tagVideoWindow
+        // ===== (3.2-B) the video's event, asked once when a video is imported for the first time (4.0: changed later in the Gallery) =====
+        if (askPuzzleNew && footageId != null && !importing) {
             TagDialog(
-                title = if (asking) "Which puzzle is this?" else "Puzzle for this video",
+                title = "Which event is this?",
                 puzzle = videoPuzzle,
-                // a new video starts on Normal, so picking only the puzzle is enough
-                category = if (asking && videoCategory.isEmpty()) NORMAL_CATEGORY else videoCategory,
                 forClip = false,
-                intro = if (asking) "One puzzle per video works best. Mixed? Untick the odd solves later." else null,
-                dismissLabel = if (asking) "Decide later" else "Cancel",
-                onDismiss = { tagVideoWindow = false; askPuzzleNew = false },
+                intro = "One event per video works best. Mixed? Untick the odd solves later.",
+                dismissLabel = "Decide later",
+                // (4.0-F) also the cube model and where it was filmed
+                cube = videoCube,
+                place = videoPlace,
+                kinds = TagKind.entries,
+                knownCubes = knownCubes,
+                onDismiss = { askPuzzleNew = false },
                 onDone = { choice ->
-                    tagVideoWindow = false
                     askPuzzleNew = false
-                    saveVideoTags(choice.puzzle ?: videoPuzzle, choice.category ?: videoCategory)
-                }
-            )
-        }
+                    saveVideoTags(choice.puzzle ?: videoPuzzle)
 
-        // ===== "Imported before": the picked video has a saved session =====
-        val reimport = reimportAsk
-        if (reimport != null) {
-            ReimportDialog(
-                footage = reimport.second,
-                uri = reimport.first,
-                onOpen = {
-                    reimportAsk = null
-                    if (!analyzing) videoUri = reimport.first
-                },
-                onCancel = { reimportAsk = null }
+                    if (choice.cube != null) videoCube = choice.cube
+                    if (choice.place != null) videoPlace = choice.place
+                    val id = footageId
+                    if (id != null) scope.launch {
+                        withContext(Dispatchers.IO) { try { SessionStore.updateFootageCubePlace(context, id, choice.cube, choice.place) } catch (e: Exception) { } }
+                    }
+                }
             )
         }
 
@@ -2689,12 +2348,19 @@ fun EditorScreen(request: EditorRequest, onClose: (Long?, Double?) -> Unit) {
                         }
                         OutlinedButton(onClick = { seekToSec(cuts[editIndex].stopSec) }) { Text("Show it in the video") }
 
-                        // ---- (3.2-D) this clip's own buffers (the Setup box sliders are the video's) ----
+                        // ---- (3.2-D) this clip's own buffers (the video's are set with Clip settings in the Gallery) ----
                         Spacer(Modifier.height(8.dp))
                         HorizontalDivider()
                         Spacer(Modifier.height(10.dp))
-                        Text("Extra time for this clip", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                        PadEditor(beforePad.toDouble(), afterPad.toDouble(), pads.first, pads.second) { b, a -> pads = b to a }
+                        PaddingHeading("Padding for this clip", MaterialTheme.typography.titleSmall, bold = true)
+                        val extra = if (isReadAtTheEnd(item.note)) END_EXTRA_BEFORE else 0.0
+                        if (extra > 0.0 && !item.includeScramble) ShownLateNote(Modifier.padding(vertical = 4.dp))
+                        PadEditor(
+                            beforePad.toDouble(), afterPad.toDouble(), pads.first, pads.second,
+                            extraBefore = extra,
+                            // (4.0) "Up to the start of the video", with the time as typed here
+                            roomBefore = roomBefore(item.stopSec, text.trim(), extra)
+                        ) { b, a -> pads = b to a }
                         if (item.note.isNotEmpty()) {
                             Spacer(Modifier.height(8.dp))
                             Text("Note: ${item.note}", style = MaterialTheme.typography.bodySmall)
@@ -2721,62 +2387,6 @@ fun EditorScreen(request: EditorRequest, onClose: (Long?, Double?) -> Unit) {
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         TextButton(onClick = { requestDelete(editIndex) }) { Text("Delete cut") }
                         TextButton(onClick = { editIndex = -1 }) { Text("Close") }
-                    }
-                }
-            )
-        }
-
-        // ===== the "Set up timer" screen sits on top of everything while it is open =====
-        val frameForSetup = setupFrame
-        if (frameForSetup != null) {
-            TimerSetupScreen(
-                frame = frameForSetup,
-                busy = setupBusy,
-                message = setupMessage,
-                onCancel = { setupFrame = null },
-                onSave = { corners, typed ->
-                    scope.launch {
-                        setupBusy = true
-                        setupMessage = "Learning your timer..."
-                        val res = withContext(Dispatchers.Default) { TimerVision.createSetup(frameForSetup, corners, typed) }
-                        val setup = res.setup
-                        val ref = res.reference
-                        if (setup != null && ref != null) {
-                            val newEngine = withContext(Dispatchers.Default) { TimerEngine(setup, ref) }
-                            retireEngine(timerEngine)
-                            timerEngine = newEngine
-                            timerNotFound = false
-                            setupExpanded = true                // shows what was learned
-                            backupOpen = true
-                            val zeroWarning = if (typed.any { it.isDigit() } && typed.all { !it.isDigit() || it == '0' })
-                                "\nA zero doesn't teach the timer much. Set up again on a frame that shows a finished time."
-                            else ""
-                            timerMessage = res.message + zeroWarning
-                            timerDebug = null
-                            setupFrame = null
-                            // remember this setup for this video, so it is brought back the next time the session is opened
-                            val savedId = footageId
-                            if (savedId != null) {
-                                if (BuildConfig.DEBUG) rememberRefusedSetup(context, savedId, null)
-                                val problem = withContext(Dispatchers.IO) {
-                                    try {
-                                        SessionStore.saveTimerSetup(context, savedId, setupAtMs, corners, typed)
-                                        ""
-                                    } catch (e: Exception) {
-                                        e.message ?: e.javaClass.simpleName
-                                    }
-                                }
-                                timerMessage += if (problem.isEmpty()) "\nSaved for this video." else "\nCouldn't save this setup: $problem"
-                            } else {
-                                timerMessage += "\nNot saved: this video has no saved session yet."
-                            }
-                        } else {
-                            setupMessage = res.message
-                            // (3.3-A, debug builds) a refused setup is a result too: the scan report tries it again later
-                            val id = footageId
-                            if (BuildConfig.DEBUG && id != null) rememberRefusedSetup(context, id, SetupAttempt(setupAtMs, corners.toList(), typed))
-                        }
-                        setupBusy = false
                     }
                 }
             )

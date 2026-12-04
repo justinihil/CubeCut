@@ -12,6 +12,82 @@ Notes on history:
 
 ## [Unreleased]
 
+## [4.0.0] - 2026-12-04
+
+The saved data is upgraded to database v13 on first start.
+
+### Added
+- **How to film:** the set-ups CubeCut reads well (a timer app on a screen, a timer on the desk, a competition solve), each with a short animation. It opens by itself the first time you start CubeCut; after that, tap the ⓘ next to *Import video*, or *How to film* under *Couldn't find the timer* in the editor.
+- A competition solve whose clip leaves the scramble out asks **Did the clip start before your solve?** over the video when you view it, until you answer (*Yes*, or *No* to go to the padding). The padding in the viewer and the editor's Edit window asks it too. *Export N clips?* says how many ticked competition clips may start late, and how many ticked clips still need a check, with **Watch them** to look at each one first.
+- A small line under the editor's solves, in its *Solve cards* ⓘ and in *How to film*: CubeCut can miss a solve or misread a time.
+- **Join the Discord** for help, ideas and bug reports: in the ⋮ menu and the About window. The line at the bottom says so too. CubeCut only hands the link to Discord or your browser; it still never goes online.
+- The About window shows the version, to mention in a bug report.
+- **Competition videos:** when the timer is only shown at the end (you pick up the phone and hold it over the Stackmat after the solve), *Find solves* reads the time there first and lists the solve; its clip ends on the display and starts 4 s earlier than your padding, and the video's place becomes *Competition* if you hadn't set one.
+- **Import several videos at once.** Each new video goes to the Sessions tab and *Find solves* starts on it by itself, one after another. Videos imported before are skipped and counted (with one video, *Imported before* asks as before).
+- **Progress panel** above the tabs: one slim line for what is left ("1 scanning, 3 waiting · 34%", also in the notification), each video's own bar on its card; *Cancel all*, and *Scan again* for a cancelled video; tap it for every video and how it ended, with *Choose* (which number is the timer), *Add by hand* (timer not found), *Open* and *Cancel*. Results stay until *Clear finished*.
+- Session cards say **Waiting to scan**, **Finding solves 40%**, **Timer not found** or **Choose the timer**. Waiting scans start again after the app was closed.
+- The Sessions tab has a switch: **All · Sessions · Single solves** (every video with one solve, also the old single solves).
+- **Filter the Sessions tab:** *Not scanned*, *Timer not found*, *To check* (solves to check and places where a solve may be missing, both).
+- **Select several sessions:** hold a card on the Sessions tab and drag over others (or tap them), then **Find solves**; the bar has *Find solves* filled at the top, *Set tags…* and *Clip settings…* as light blue buttons, then *Delete videos* and *Forget* in red outline; the Clips tab's bar matches (*Export* alone at the top, a full-width *Delete exported files*); a delete that can't happen says why, then **Delete videos** or **Forget**, each with one warning for all of them.
+- **Last copy of a solve:** deleting an exported clip whose original video is gone now warns in red that it is the last copy (also when several are deleted at once).
+- **Cube and place tags.** A video (and a clip, for the cube) can be tagged with the cube model you used (your own list: type a name once, then pick it) and where it was filmed: *Home*, *Competition* or *Other*. Importing one video asks its tags while Find solves runs (*Skip* is fine); with several, tick them on the Sessions tab and tap *Set tags…*.
+- **Filters** for cube, place, penalty (*With penalty*, *+2*, *DNF*, *No penalty*) and time (**Faster than [10] s**). *Clear all* now clears every filter.
+- **Groups with headings:** *Sort → Group by* Session, Event or Time (sub-10, sub-11…) on the Clips tab, *Group by month* on the Sessions tab. Tap a heading to fold its group; *Fold all* / *Open all* under *Clip settings* does every group at once. While ticking, each heading has **Select all** for its group.
+- **Padding before the solve past 8 s:** the switch *Up to the start of the video* under *Before*, in the viewer and the editor's Edit window. The slider then goes as far back as the video allows, with − / + for half a second. For a timer shown late after the solve, as at a competition.
+- **Possible missed solves** after a scan in the background: the card says "N places to check" and the progress list *Check N*. Tap to see them; *Go there* opens the editor at that place, *Nothing here* drops it. Nothing pops up by itself.
+- *⋮ → Open in editor* on the Sessions tab. A video whose timer wasn't found opens in the editor with the steps to add its solves by hand; its card stops saying *Timer not found* once it has solves.
+- The viewer's *It's fine* looks as in the editor (an amber outlined button, then a green *✓ Checked*).
+- **Clip settings for many clips at once:** tick clips or sessions, then *Clip settings…*: the scramble and the extra time for all of them, the sliders right there (clips with their own setting get them too). With nothing ticked, the light blue **Clip settings** button at the right of *Sort* / *Filter* sets what imported videos start with, and can apply it to every video (it hides while ticking). A note at the top of each window says which of the two it is. Exported files change only when exported again; the window says how many.
+- **Not a solve** in the viewer, next to *It's fine* on a clip flagged *check*: a red outlined button that deletes the solve after a warning (its tags, penalty and note go; an exported file stays, shown as *Solve deleted*). Tapping the viewer's delete button when there is nothing to delete points to the editor for a find that isn't a real solve.
+- An **ⓘ next to Padding** says what the before and after sliders do.
+- **New badge** on clips you haven't opened or exported yet, with *Filter → Only new clips* and *⋮ → Mark all as seen*. Clips saved before the update count as seen.
+
+### Removed
+- **Import no longer asks "A session or One solve?"**: every video is scanned, and a video of one solve is cut like any solve (exported as a copy, which a penalty can rename). Single solves made before keep working as they are.
+- The editor's own *Import video*: videos are imported in the Gallery.
+- **The setup by hand** (four dots and a typed number) is gone, with *Read timer here* and the *Backup* part of the Setup box. CubeCut finds the timer by itself; when it can't, add the solves by hand in the editor. Solves found with a setup by hand stay as they are.
+- *Which one is your timer?* offers **Neither of them** instead of *set up by hand*.
+- **The editor's Setup box.** Padding and tags are set in the Gallery (*Clip settings*, *Set tags…*); the editor starts with *Find solves*.
+- **Times already on the timer when the video begins** are no longer kept (they were listed in the editor as *Not a clip*). Saved ones go at the upgrade.
+
+### Changed
+- **Padding sliders always show** in the viewer and the Edit window: grey with "same as the video" while a clip follows its video; moving one gives the clip its own. A clip whose time was read at the end says its 4 s extra next to *Before*.
+- **Find solves gets its pictures faster:** it only prepares the part of each picture around the timer (also for QiYi-like timers), skips frames no other frame needs, and its half-second steps may take a frame or two away when that needs less decoding (the cut itself is still found frame by frame).
+- A QiYi-like display whose digits ghost while they change can no longer make a running time look like a stopped one that the clock then picks.
+- **One Event tag instead of Puzzle and Solve type:** 3x3, 3x3 OH, 3x3 BLD, 2x2 to 7x7, Megaminx, Pyraminx, Skewb, Square-1, Clock, FTO, Relay, PLL attack, or your own. So 3x3 and 3x3 OH are separate groups, and a relay isn't tied to one puzzle. Your tags are kept: "3x3" with "OH" becomes "3x3 OH" (also from a backup). The filter, *Group by* and the import question use the event. A clip's tag window says the place is set on the Sessions tab.
+- **The viewer shows a clip's tags under its title**, as a button with a tag icon ("3x3 OH · GAN 12 · Competition", or *Add tags*); tap it to change them. *Set tags…* and *Clip settings…* have a tag and a gear icon.
+
+- **Videos filmed one after another are found faster:** Find solves first looks for the timer where it was in the video before (it still has to see it run), and then uses the digits learned in the video before if they read this video's times right (else it learns them as usual, without reading the same stretch twice). That saves most of the time for short single-solve videos, above all with a QiYi-like timer.
+- **Save log** (debug builds) in the progress panel: every scanned video's search, place by place (what it saw and how long it had taken), saved as a text file where you choose. Nothing in the search changes.
+- **Copy report** in the progress panel (tap the bar above the tabs): for every video, how long it waited, got ready, found the timer (and the seven-segment part of it), scanned, closed the video and saved, anything in none of those, how warm the phone was, and where the time went; its first line names the build. To paste into a message.
+- While a video looks for its timer, its bar moves through the whole search, also when there is no timer to find (it stayed at a few percent).
+- **A video without a timer gives up much sooner:** Find solves looks at about a third as many places (still twice what the hardest test video needed), and stops looking for a QiYi-like display when nothing in the picture could be one.
+- **A video whose timer can't be read gives up about twice as soon:** the QiYi-like search stops after 10 places when nothing there ran with the clock or read as a time. In a batch of 163 videos that saved about half the time spent on *Timer not found* videos, and every timer found before was still found.
+- **A video whose timer can't be read gives up sooner again:** the search for normal digits stops after 30 places where nothing counted up, and skips the slower search at full size. It goes on when the same few finished times keep showing at one place (a timer that hides the time while you solve). On a batch of 163 videos that saves about 35 s on each such video, and every timer found before is still found.
+- **More times held up at the end are read:** a Stackmat display with thin, slanted digits right beside its power button was missed. Of 14 such videos of yours, 8 are read now instead of 4. A time read in many slightly different ways is marked to check, and a display reset to 0.000 gives no time.
+- **The older Stackmat (G4, with a *SAVE* button) held up at the end is read too:** its digits sit on an arch along its curved window. Of your 5 such videos, 4 are read right and 1 is read wrong but marked to check. A video where nothing is held up at the end takes a moment longer to check.
+- **A timer held up a few seconds before the end is read too,** when the phone is then put back down: all 4 such videos of yours are read now.
+- **Looking for a QiYi-like timer is several times faster**, above all on busy pictures (a patterned mat) and in short videos.
+- **Finding any timer reads less of the picture:** after the first picture of a place, only the part around its numbers.
+- **Find solves goes on with the screen off:** the phone no longer falls asleep in the middle of a batch.
+- If the phone's video decoder fails during a scan, it is started again instead of finishing the video the slow way (one video took 20 minutes instead of 3).
+- If the fast way of getting pictures doesn't check out at the first of its three test moments, the other two are tried before Find solves falls back to the slow way.
+- **Find solves runs in the background.** You can leave the editor, use the Gallery or open another video while it runs; videos wait their turn. Only the video being scanned is locked (its list, *Forget*, *Delete video* and *Reconnect*). The notification names the video, and one says when all are done.
+- Closing CubeCut from the recent apps no longer stops Find solves.
+- **"Extra time" is now called "Padding"** everywhere.
+- The viewer's *Delete file* is now **Delete exported file**.
+- The Gallery's *Footage* tab is now called **Sessions**.
+- **Smaller app:** the image library OpenCV is no longer needed (the debug APK went from 66 to 40 MB). Find solves reads the same pictures as before.
+
+### Fixed
+- **A timer held up close at the end is read more often:** a row that showed only 3 of its digits is read too (2 more of 14 such videos).
+- **A time held up at the end could be read wrong** (a 47.520 read as 41.520, and not marked to check). When the pictures disagree on the time, the longest one is taken and the solve is marked to check.
+- **Importing many videos at once** says so at once and counts them under the tabs ("Importing 160 videos: 37 of 160…"). Before, nothing showed for many seconds.
+- **Back from the editor in grid view**, the Sessions tab scrolls to the video and lights it up again (it stayed at the top; the list view worked). The same for the Clips tab's grid, back from a clip.
+- In list view, changing the order or a filter scrolls the list back to the top again, as the grid does.
+- **While the editor's video is scanned, its solves can't be changed:** *Edit*, *It's fine*, *Mark all as checked* and *Undo* are greyed out, like the bin. Before, a change made then was lost when the scan ended.
+- **Export a clip in the viewer, then give it a +2 or delete its file:** the viewer now shows the new file name, and a deleted file no longer shows as exported. Before, this went wrong when both happened in the same visit.
+
 ## [3.3.0] - 2026-11-26
 
 Find solves without a timer setup. CubeCut finds the timer in the video by itself, reads csTimer, flowtimer.io and QiYi-like displays, and points out where a solve may be missing. The saved data is upgraded to database v8 on first start; solves, tags, penalties, exports and backups from 3.2 carry over. Backup and restore from 3.2 now also passed a phone test: a backup, a restore after a reinstall, and reconnecting videos and exported clips.
@@ -243,7 +319,9 @@ How solves are found, how digits are read and how clips are calculated did **not
 - Pinch-zoom video.
 - Runs offline with no internet permission.
 
-[Unreleased]: https://github.com/justinihil/CubeCut/compare/v3.2.0...HEAD
+[Unreleased]: https://github.com/justinihil/CubeCut/compare/v4.0.0...HEAD
+[4.0.0]: https://github.com/justinihil/CubeCut/compare/v3.3.0...v4.0.0
+[3.3.0]: https://github.com/justinihil/CubeCut/compare/v3.2.0...v3.3.0
 [3.2.0]: https://github.com/justinihil/CubeCut/compare/v3.1.0...v3.2.0
 [3.1.0]: https://github.com/justinihil/CubeCut/compare/v3.0.1...v3.1.0
 [3.0.1]: https://github.com/justinihil/CubeCut/compare/v3.0.0...v3.0.1

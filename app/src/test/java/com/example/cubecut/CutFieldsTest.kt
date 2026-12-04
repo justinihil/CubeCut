@@ -64,19 +64,19 @@ class CutFieldsTest {
         assertEquals(listOf("YouTube"), c.sharedList)
     }
 
-    private fun footage(puzzle: String = "", category: String = "") = Footage(
+    private fun footage(puzzle: String = "") = Footage(
         id = 1, uri = "content://x", displayName = "a.mp4", sizeBytes = 1, durationMs = 1000, title = "a", dateTakenMs = 0,
         addedMs = 0, lastScanMs = 0, beforePad = 2.5f, afterPad = 2.5f, scrambleAll = true, cutCount = 1, timerFrameMs = -1,
-        timerCorners = "", timerTyped = "", trashedMs = 0, puzzle = puzzle, category = category
+        timerCorners = "", timerTyped = "", trashedMs = 0, puzzle = puzzle
     )
 
     @Test
     fun clipTags_followTheVideo_unlessSetOnTheClip() {
-        val f = footage(puzzle = "3x3", category = "OH")
+        val f = footage(puzzle = "3x3 OH")
         val follows = GalleryClip(f, 0, 1, CutItem(10.0, "9.000", true, "", true), null, false)
-        assertEquals("3x3", follows.puzzle); assertEquals("OH", follows.category)
+        assertEquals("3x3 OH", follows.puzzle)
         val own = GalleryClip(f, 0, 1, CutItem(10.0, "9.000", true, "", true, puzzle = "2x2"), null, false)
-        assertEquals("2x2", own.puzzle); assertEquals("OH", own.category)
+        assertEquals("2x2", own.puzzle)
         assertEquals("", GalleryClip(footage(), 0, 1, CutItem(10.0, "9.000", true, "", true), null, false).puzzle)
     }
 

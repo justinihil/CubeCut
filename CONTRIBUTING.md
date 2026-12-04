@@ -33,7 +33,7 @@ Older history uses free-form messages and `3.0.1: …` prefixes. New commits fol
 - [ ] If you made a significant design decision, add an ADR in [docs/adr/](docs/adr/).
 - [ ] If you changed the schema, bump `DB_VERSION`, add a new `onUpgrade` step and update [docs/data-model.md](docs/data-model.md).
 - [ ] `./gradlew assembleDebug testDebugUnitTest` passes.
-- [ ] `lintDebug` reports no new errors. It currently fails on two existing errors listed in [known-issues](docs/known-issues.md).
+- [ ] `lintDebug` reports no errors (it passes since 2026-12-03).
 - [ ] Tested on a phone, with exact steps written in the PR: which screen, what to tap, what to expect. Only the Galaxy S25 Ultra has been used so far, so name the device.
 - [ ] No scan, digit-reader or `computeClips` behaviour changed unless that was the point of the change.
 

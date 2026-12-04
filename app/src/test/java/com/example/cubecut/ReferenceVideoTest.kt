@@ -48,8 +48,10 @@ class ReferenceVideoTest {
 
     /** What the scan saw goes to a file, for MissedSolvesTest. */
     private fun writeTrace(video: File, scan: ScanResult) {
-        File(dir, "traces").mkdirs()
-        File(dir, "traces/" + video.name.replace(".mp4", ".trace.txt")).printWriter().use { w ->
+        // (MissedSolvesTest reads the traces of the real steps: a run with its steps moved writes elsewhere)
+        val folder = if ((System.getenv("CUBECUT_REF_NEAR")?.toIntOrNull() ?: 0) != 0) "traces-near" else "traces"
+        File(dir, folder).mkdirs()
+        File(dir, "$folder/" + video.name.replace(".mp4", ".trace.txt")).printWriter().use { w ->
             w.println("D ${scan.trace.durationSec}")
             for (x in scan.trace.seen) w.println("S ${x.t} ${x.text} ${x.readable}")
             for (x in scan.trace.running) w.println("R ${x.t} ${x.seconds}")
@@ -68,6 +70,140 @@ class ReferenceVideoTest {
         return videos
     }
 
+    /**
+     * (4.0-L) A timer held up to the camera at the end (competition videos in `competition/`, their keys in `competition/keys.txt`): the time
+     * read, never a wrong one unless it is marked to check (4.0-N: another time was read too), and how far the end of the solve is from where hands went to the timer. CUBECUT_REF_END=1 (or a part of the
+     * names). With CUBECUT_REF_END_OTHERS=1 also every other video (the reference videos, the not-found ones): it must find nothing there.
+     */
+    @Test
+    fun readsTimersShownAtTheEnd() {
+        val wanted = System.getenv("CUBECUT_REF_END").orEmpty()
+        assumeTrue("set CUBECUT_REF_END=1 to run", wanted.isNotEmpty())
+        // (4.0-N) CUBECUT_REF_END_DIR: another folder with its own keys.txt (`notfound`: the owner's not-found videos); "-" = end not keyed
+        val folder = System.getenv("CUBECUT_REF_END_DIR") ?: "competition"
+        val keys = File(dir, "$folder/keys.txt").readLines().filter { it.isNotBlank() && !it.startsWith("#") }
+            .map { it.trim().split(Regex("\\s+")) }.associate { it[0] to Pair(it[1], it[2].toDoubleOrNull() ?: Double.NaN) }
+        val problems = ArrayList<String>()
+        var right = 0
+        var wrongToCheck = 0
+        for ((name, key) in keys.toSortedMap()) {
+            if (wanted != "1" && wanted !in name) continue
+            val video = FfmpegVideo(File(dir, "$folder/$name.mp4"))
+            val started = System.nanoTime()
+            val notes = ArrayList<String>()
+            val end = findEndDisplay({ t -> video.at(t) }, video.duration, notes = notes)
+            val sec = (System.nanoTime() - started - video.nanos) / 1e9
+            val line = if (end == null) "$name: NOT READ (key ${key.first})" else {
+                val toCheck = if (end.others.isEmpty()) "" else " TO CHECK (also read ${end.others.joinToString(", ")})"
+                // ((4.0-N) or to 2 decimals, the key cut short: 11.60 for 11.608, its last digit not read; a WCA time keeps 2)
+                if (parseTimeSeconds(end.text) == parseTimeSeconds(key.first) || (end.text.substringAfter('.').length == 2 && key.first.startsWith(end.text))) right++
+                else if (end.others.isNotEmpty()) wrongToCheck++
+                else problems.add("$name: read ${end.text}, key ${key.first}")
+                // (the cut is where the time was shown: how long after the solve ended; and where the report says the solve ended)
+                "$name: ${end.text}$toCheck (key ${key.first}) in ${end.agreeing} of ${end.pictures} pictures, shown at %.2f = %.2f s after the solve (key %.2f); report: ended %s"
+                    .format(Locale.ROOT, end.shownSec, end.shownSec - key.second, key.second, end.solveEndSec?.let { "%.2f (%+.2f s)".format(Locale.ROOT, it, it - key.second) } ?: "not found")
+            }
+            println("END $line; ${"%.1f".format(Locale.ROOT, sec)} s without getting pictures; ${notes.joinToString("; ")}")
+        }
+        println("END right $right of ${keys.count { wanted == "1" || wanted in it.key }}, wrong but marked to check $wrongToCheck")
+        if (System.getenv("CUBECUT_REF_END_OTHERS") == "1") {
+            // (a copy of a competition video, "slow not found.mp4", is one of them)
+            val sizes = File(dir, "competition").listFiles().orEmpty().map { it.length() }.toSet()
+            val others = dir.listFiles { f -> f.name.endsWith(".mp4") && f.length() !in sizes }.orEmpty().sortedBy { it.name }
+            for (f in others) {
+                val video = FfmpegVideo(f)
+                val notes = ArrayList<String>()
+                val end = findEndDisplay({ t -> video.at(t) }, video.duration, notes = notes)
+                println("END OTHER ${f.name}: ${end?.text ?: "nothing"}; ${notes.joinToString("; ")}")
+                if (end != null) problems.add("${f.name}: found ${end.text} at the end")
+            }
+        }
+        assertTrue(problems.joinToString("\n"), problems.isEmpty())
+    }
+
+    /**
+     * (4.0-N) What the end reader sees, picture by picture, in the last 3 s of the videos CUBECUT_END_SEES names (parts of names, with
+     * commas) in the folder CUBECUT_END_SEES_DIR (default `notfound`): its rows, and for each row it would read, what the grid read there.
+     * For finding out why a display held up close isn't read.
+     */
+    @Test
+    fun showsWhatTheEndReaderSees() {
+        val wanted = System.getenv("CUBECUT_END_SEES").orEmpty()
+        assumeTrue("set CUBECUT_END_SEES to run", wanted.isNotEmpty())
+        val folder = File(dir, System.getenv("CUBECUT_END_SEES_DIR") ?: "notfound")
+        val parts = wanted.split(',').map { it.trim() }.filter { it.isNotEmpty() }
+        for (f in folder.listFiles { f -> f.name.endsWith(".mp4") && parts.any { it in f.name } }.orEmpty().sortedBy { it.name }) {
+            val video = FfmpegVideo(f)
+            val notes = ArrayList<String>()
+            val end = findEndDisplay({ video.at(it) }, video.duration, notes = notes)
+            println("SEES ${f.name}: ${end?.text ?: "nothing"}; ${notes.joinToString("; ")}")
+            // (CUBECUT_END_SEES_SHRINKS="2,3,4": each picture that many times smaller, in turn; a short line each but for the first)
+            val shrinks = (System.getenv("CUBECUT_END_SEES_SHRINKS") ?: "2").split(',').mapNotNull { it.trim().toIntOrNull() }
+            var t = maxOf(0.0, video.duration - 3.0)
+            while (t < video.duration - 1e-6) {
+                val full = video.at(t) ?: break
+                for (s in shrinks.drop(1)) {
+                    val p = full.shrunk(s)
+                    val reads = segmentRows(p, dropWideEnds = true).filter { it.score >= 0.72 && it.height >= 0.04 * p.w && !it.text.all { c -> c == '1' } }.take(24)
+                        .mapNotNull { r -> SegmentGrid.through(r)?.widenedIn(p)?.let { heldSegmentRow(it, p) }?.let { (row, here) -> "${row.text} h${here.height.toInt()} gap%.2f".format(Locale.ROOT, here.gap / here.pitch) } }
+                    println("  t=%.2f shrink %d: %s".format(Locale.ROOT, t, s, reads.distinct()))
+                }
+                val g = full.shrunk(shrinks.firstOrNull() ?: 2)
+                val rows = segmentRows(g, dropWideEnds = true)
+                val worth = rows.filter { it.score >= 0.72 }
+                println(
+                    "  t=%.2f %dx%d: %d rows, %d worth reading, %d of them tall enough; best %s".format(
+                        Locale.ROOT, t, g.w, g.h, rows.size, worth.size, worth.count { it.height >= 0.04 * g.w },
+                        rows.sortedByDescending { it.height }.take(4).joinToString(" | ") { "'${it.text}' %.2f h%.0f".format(Locale.ROOT, it.score, it.height) + (if (System.getenv("CUBECUT_END_SEES_MORE") != null) " [x%.0f-%.0f top%.0f lean%.2f slope%.2f turn%.2f %s]".format(Locale.ROOT, it.rights.first(), it.rights.last(), it.top, it.lean, it.slope, it.turn.b, if (it.dark) "dark" else "light") else "") }
+                    )
+                )
+                for (row in worth.filter { it.height >= 0.04 * g.w }.take(6)) {
+                    val grid = SegmentGrid.through(row)?.widenedIn(g)
+                    if (grid == null) { println("    '${row.text}' h${row.height.toInt()}: no grid"); continue }
+                    val (here, fit) = grid.located(g, 3)
+                    val text = segmentText(here.read(g), here.decimals)
+                    println("    '${row.text}' h${row.height.toInt()}: fit %.2f, reads '%s', %d decimals, gap/pitch %.2f, held %s".format(
+                        Locale.ROOT, fit, text, here.decimals, here.gap / here.pitch, heldSegmentRow(grid, g)?.first?.text))
+                }
+                t += 0.25
+            }
+            video.close()
+        }
+    }
+
+    /**
+     * (4.0-N) The dark masks the seven-segment rows are found in, after closing, for one picture: CUBECUT_END_MASK="name@second@x,y,w,h"
+     * (a video in `notfound`, the second, the part of the half-size picture to keep). Written as .pgm files to `work/nf/mask`.
+     */
+    @Test
+    fun writesTheEndMasks() {
+        val spec = System.getenv("CUBECUT_END_MASK").orEmpty()
+        assumeTrue("set CUBECUT_END_MASK to run", spec.isNotEmpty())
+        val (name, sec, box) = spec.split('@')
+        val (bx, by, bw, bh) = box.split(',').map { it.toInt() }
+        val video = FfmpegVideo(File(dir, "notfound/$name.mp4"))
+        val g = video.at(sec.toDouble())!!.shrunk(2)
+        val out = File(dir, "work/nf/mask").apply { mkdirs() }
+        fun write(file: File, on: (Int, Int) -> Int) {
+            file.outputStream().use { o ->
+                o.write("P5\n$bw $bh\n255\n".toByteArray())
+                for (y in by until by + bh) for (x in bx until bx + bw) o.write(on(x, y))
+            }
+        }
+        write(File(out, "picture.pgm")) { x, y -> g.d[y * g.w + x].toInt() and 255 }
+        for (block in intArrayOf(9, 15, 31, 61)) {
+            val dark = darkerAndLighter(g, block).first
+            for (k in doubleArrayOf(0.1, 0.2, 0.33, 0.47).map { maxOf(3, (block * it).toInt() or 1) }.distinct()) {
+                val on = dark.closed(k).toBooleans()
+                write(File(out, "b${block}_k$k.pgm")) { x, y -> if (on[y * g.w + x]) 0 else 255 }
+                // (the blobs in the box that could be digits or parts of them)
+                val blobs = Blobs(on, g.w, g.h).list.filter { it.x1 >= bx && it.x0 < bx + bw && it.y1 >= by && it.y0 < by + bh && it.h in 12..200 }
+                println("MASK b$block k$k: " + blobs.sortedBy { it.x0 }.joinToString(" ") { "[${it.x0 - bx},${it.y0 - by} ${it.w}x${it.h} a${it.area}]" })
+            }
+        }
+        video.close()
+    }
+
     @Test
     fun findsLearnsAndScansWithoutBeingToldAnything() {
         val problems = ArrayList<String>()
@@ -82,13 +218,15 @@ class ReferenceVideoTest {
             if (timer == null) { problems.add("${v.name}: not found"); continue }
             println("   ${timer.area}, digits ${timer.digitHeight.toInt()} px, decimals ${timer.runningDecimals} running, ${timer.stoppedDecimals} stopped, learned ${timer.examples.isLearned}, froze at ${r.frozen}")
             video.nanos = 0
+            video.stepsNear = true
             val scanning = System.nanoTime()
             var reads = 0
             val scan = if (timer.held) scanHeldTimer(
                 { t -> reads++; video.at(t)?.let { timer.readHeld(it) } }, video.duration, video.frameSec, { t -> video.frameTime(t) }
             ) else scanFoundTimer(
                 { t -> reads++; video.at(t)?.let { timer.read(it)?.text } },
-                video.duration, timer.runningDecimals, timer.stoppedDecimals, video.frameSec, { t -> video.frameTime(t) }
+                video.duration, timer.runningDecimals, timer.stoppedDecimals, video.frameSec, { t -> video.frameTime(t) },
+                exact = { video.exact = it }
             )
             val seconds = (System.nanoTime() - scanning - video.nanos) / 1e9
             writeTrace(v, scan)
@@ -98,7 +236,7 @@ class ReferenceVideoTest {
             println(
                 "SCAN ${v.name}: expected ${c.expectedCount}, found ${c.matches.size}, missed ${c.missed.size}, false ${c.falseSolves.size}, wrong time ${c.wrongTime.size}; " +
                         "${c.onFrame} on the frame, ${c.close} within 0.1 s, worst ${"%.3f".format(c.worstOffsetSec)} s; " +
-                        "readable ${(scan.readableFraction * 100).toInt()}%; $reads reads, ${"%.1f".format(seconds)} s without getting pictures"
+                        "readable ${(scan.readableFraction * 100).toInt()}%; $reads reads, ${"%.1f".format(seconds)} s without getting pictures; steps ${video.shift} frames off"
             )
             for (f in scan.solves.filter { it.note.isNotEmpty() }) println("   flagged: ${videoPlace(f.stopSec)} ${f.timeText}: ${f.note}")
             for (h in hintsOf(scan)) println("   hint: ${videoPlace(h.fromSec)} - ${videoPlace(h.toSec)} ${h.text}")
@@ -218,7 +356,7 @@ class ReferenceVideoTest {
             val f = r.found
             println(
                 "SEGMENTS ${v.name}: ${if (f == null) "none" else "at ${f.t} s, ${f.grid.box(f.grid.decimals + 2)}, digits ${f.grid.height.toInt()} px, shown ${f.shown}, fit ${"%.3f".format(f.fit)}"}; " +
-                        "${r.places} places, ${r.checked} rows checked; seconds: ${"%.1f".format(r.rowsSec)} rows, ${"%.1f".format(r.checkSec)} checks, ${"%.1f".format(r.fitSec)} fit, ${"%.1f".format(video.nanos / 1e9)} pictures"
+                        "${r.places} places, ${r.checked} rows checked, first at place ${r.firstChecked}; seconds: ${"%.1f".format(r.rowsSec)} rows, ${"%.1f".format(r.checkSec)} checks, ${"%.1f".format(r.fitSec)} fit, ${"%.1f".format(video.nanos / 1e9)} pictures"
             )
             if (f != null) println("   slope ${f.grid.slope} lean ${f.grid.lean} pitch/h ${f.grid.pitch / f.grid.height} gap/h ${f.grid.gap / f.grid.height} w/h ${f.grid.digitWidth / f.grid.height} decimals ${f.grid.decimals}")
             if ("4x4" !in v.name && (f != null) != ("qiyi" in v.name)) problems.add(v.name)
@@ -244,10 +382,11 @@ class ReferenceVideoTest {
             val following = System.nanoTime()
             val timer = SegmentTracker.follow(found, { video.at(it) }, video.duration)
             val followSec = (System.nanoTime() - following - video.nanos) / 1e9
+            video.stepsNear = true
             println("TRACK ${v.name}: from ${found.t} s; refined with ${timer.refinedWith}, fit ${"%.3f".format(timer.fit)} (${"%.3f".format(found.fit)} where found); ${"%.1f".format(followSec)} s without getting pictures")
             video.nanos = 0
             val scanning = System.nanoTime()
-            val scan = scanSegments(timer, video.duration, video.frameSec, { t -> video.frameTime(t) })
+            val scan = scanSegments(timer, video.duration, video.frameSec, { t -> video.frameTime(t) }, exact = { video.exact = it })
             val seconds = (System.nanoTime() - scanning - video.nanos) / 1e9
             writeTrace(v, scan)
             val lines = key(v).readLines().filter { it.isNotBlank() && it[0].isDigit() }.map { it.split(" ") }
@@ -259,7 +398,7 @@ class ReferenceVideoTest {
             println(
                 "SCAN ${v.name}: expected ${c.expectedCount}, found ${c.matches.size}, missed ${c.missed.size}, false ${c.falseSolves.size}, wrong time ${c.wrongTime.size}; " +
                         "${c.onFrame} on the frame, ${c.matches.count { abs(it.offsetSec) <= 0.05 }} within 0.05 s, ${c.close} within 0.1 s, worst ${"%.3f".format(c.worstOffsetSec)} s; " +
-                        "readable ${(scan.readableFraction * 100).toInt()}%; moved ${timer.moved()}; ${timer.reads} reads, ${timer.farLooks} far looks, ${"%.1f".format(seconds)} s without getting pictures"
+                        "readable ${(scan.readableFraction * 100).toInt()}%; moved ${timer.moved()}; ${timer.reads} reads, ${timer.farLooks} far looks, ${timer.wholeAgain} whole again, ${"%.1f".format(seconds)} s without getting pictures; steps ${video.shift} frames off"
             )
             for (f in scan.solves.filter { it.note.isNotEmpty() }) println("   flagged: ${videoPlace(f.stopSec)} ${f.timeText}: ${f.note}")
             for (f in c.falseSolves) println("   false: ${videoPlace(f.stopSec)} ${f.timeText}")
@@ -273,10 +412,268 @@ class ReferenceVideoTest {
         assertTrue("$problems", problems.isEmpty())
     }
 
+    /**
+     * (4.0) Find solves with the timer of the video before as a hint (TimerHint): CUBECUT_REF_HINT_FROM is that video (a path), the
+     * videos are CUBECUT_REF_VIDEOS in CUBECUT_REF. Each video is found and scanned the usual way and with the hint: the solves must be
+     * exactly the same; the lines tell how much searching the hint saved. A hint of another kind, or from elsewhere, must change nothing.
+     */
+    @Test
+    fun findsWhereTheTimerOfTheVideoBeforeWas() {
+        val from = System.getenv("CUBECUT_REF_HINT_FROM").orEmpty()
+        assumeTrue("set CUBECUT_REF_HINT_FROM to run", from.isNotEmpty())
+        val wanted = System.getenv("CUBECUT_REF_VIDEOS").orEmpty()
+        assumeTrue("set CUBECUT_REF_VIDEOS to run", wanted.isNotEmpty())
+        // the hint: where the timer of that video is, found as Find solves would
+        val src = FfmpegVideo(File(from))
+        val size = src.at(src.duration / 2)!!.let { Pair(it.w, it.h) }
+        val srcSeg = findSegments({ src.at(it) }, src.duration).found
+        val hint: TimerHint = if (srcSeg != null) {
+            TimerHint.Segments(SegmentTracker.follow(srcSeg, { src.at(it) }, src.duration).grid, size.first, size.second)
+        } else {
+            val t = findTimer({ src.at(it) }, src.duration, fonts(File(from))).timer!!
+            // CUBECUT_REF_HINT_DIGITS_FROM: the digits learned in another video (another timer in the same place: they must not be used)
+            val digitsFrom = System.getenv("CUBECUT_REF_HINT_DIGITS_FROM").orEmpty()
+            val examples = if (digitsFrom.isEmpty()) t.examples.takeIf { it.isLearned } else {
+                val o = FfmpegVideo(File(digitsFrom))
+                findTimer({ o.at(it) }, o.duration, fonts(File(digitsFrom))).timer!!.examples.also { o.close() }.takeIf { it.isLearned }
+            }
+            println("HINT digits: ${if (examples == null) "none" else if (digitsFrom.isEmpty()) "learned there" else "learned in ${File(digitsFrom).name}"}")
+            TimerHint.Solid(t.numbers, t.digitHeight, size.first, size.second, examples)
+        }
+        src.close()
+        println("HINT from ${File(from).name}: ${if (hint is TimerHint.Solid) "solid ${hint.numbers}" else "seven segments"}")
+        val problems = ArrayList<String>()
+        val targets = dir.listFiles { f -> f.name.endsWith(".mp4") && (wanted == "1" || wanted in f.name) }.orEmpty().sortedBy { it.name }
+        for (v in targets) {
+            val runs = listOf<TimerHint?>(null, hint).map { h ->
+                val video = FfmpegVideo(v)
+                val started = System.nanoTime()
+                var seg = (h as? TimerHint.Segments)?.let { findSegmentsNear({ video.at(it) }, video.duration, it) }
+                val how: String
+                val solves: List<FoundSolve>
+                if (seg == null) {
+                    var segments: FoundSegments? = null
+                    val r = findTimer({ video.at(it) }, video.duration, fonts(v), otherKind = {
+                        segments = findSegments({ video.at(it) }, video.duration).found
+                        segments != null
+                    }, hint = h as? TimerHint.Solid)
+                    seg = segments
+                    how = "${r.places} places, ${r.wholeFrames} whole pictures, ${r.areaReads} area reads, from hint ${r.fromHint}, digits ${r.digits}; " +
+                            r.notes.filter { it.startsWith("Learned") }.joinToString()
+                    solves = if (seg != null) emptyList() else r.timer?.let { t ->
+                        scanFoundTimer({ video.at(it)?.let { p -> t.read(p)?.text } }, video.duration, t.runningDecimals, t.stoppedDecimals, video.frameSec, { video.frameTime(it) }).solves
+                    } ?: emptyList()
+                } else {
+                    how = "seven segments where the hint was"
+                    solves = emptyList()
+                }
+                val found = seg
+                val all = if (found != null) {
+                    val timer = SegmentTracker.follow(found, { video.at(it) }, video.duration)
+                    scanSegments(timer, video.duration, video.frameSec, { video.frameTime(it) }).solves
+                } else solves
+                val sec = (System.nanoTime() - started - video.nanos) / 1e9
+                println("HINTED ${v.name} ${if (h == null) "usual" else "with hint"}: $how; ${"%.1f".format(sec)} s without getting pictures; " +
+                        "${"%.1f".format(video.nanos / 1e9)} s getting them; solves ${all.map { "%.3f %s".format(Locale.ROOT, it.stopSec, it.timeText) }}")
+                video.close()
+                all.map { Triple(Math.round(it.stopSec * 1000), it.timeText, it.note) }
+            }
+            if (runs[0] != runs[1]) problems.add("${v.name}: the hint changed the solves")
+        }
+        assertTrue("$problems", problems.isEmpty())
+    }
+
+    /**
+     * (4.0) What finding the timer costs, as Find solves does it (analyzeByItself, AutoScan.kt): the last video's timer first (F0), the
+     * usual search with the other kinds after 40 + 16 places (F1-F7), then the scan. CUBECUT_MEASURE is the video files in CUBECUT_REF in
+     * the order of the batch, separated by "|". Each video is measured alone (no timer before it), then the batch in that order with the
+     * timer of the video before, as the app's queue keeps it. The fonts are all the app's. Prints the places and pictures (whole and area,
+     * the phone's decoder cost) and the seconds without getting pictures; measures only, checks nothing. CUBECUT_MEASURE_SCAN=0 skips the scans.
+     */
+    @Test
+    fun measuresFindingLikeTheApp() {
+        val list = System.getenv("CUBECUT_MEASURE").orEmpty()
+        assumeTrue("set CUBECUT_MEASURE to run", list.isNotEmpty())
+        val scanToo = System.getenv("CUBECUT_MEASURE_SCAN") != "0"
+        val fonts = DigitShapes.from(DrawnTime.styles)
+        val files = list.split('|').map { File(dir, it.trim()) }
+        for (f in files) assertTrue("missing ${f.name}", f.exists())
+        // CUBECUT_MEASURE_BATCH=0: each video alone only
+        val modes = if (System.getenv("CUBECUT_MEASURE_BATCH") == "0") listOf("ALONE") else listOf("ALONE", "BATCH")
+        for (mode in modes) {
+            var last: TimerHint? = null
+            for (v in files) {
+                val hint = if (mode == "BATCH") last else null
+                val video = FfmpegVideo(v)
+                var whole = 0
+                var areas = 0
+                val pic = object : PicAt {
+                    override fun at(t: Double): GrayPic? { whole++; return video.at(t) }
+                    override fun area(t: Double, area: Area): AreaPic? { areas++; return video.at(t)?.let { AreaPic.of(it, area) } }
+                }
+                val started = System.nanoTime()
+                var segPlaces = 0
+                var segments: FoundSegments? = null
+                var segmentTimes: List<Pair<Sighting, SegmentGrid>> = emptyList()
+                var fromHint = false
+                if (hint is TimerHint.Segments) findSegmentsNear(pic, video.duration, hint)?.let { segments = it; fromHint = true }
+                // each part: wall seconds without getting pictures, and whole pictures (F1-F3 | F4 | F5-F7 solid | F7 seven segments)
+                val parts = ArrayList<String>()
+                var partStart = System.nanoTime()
+                var partNanos = video.nanos
+                var partWhole = 0
+                fun endPart(name: String) {
+                    val now = System.nanoTime()
+                    parts.add("$name ${"%.1f".format((now - partStart - (video.nanos - partNanos)) / 1e9)} s / ${whole - partWhole} pictures")
+                    partStart = now; partNanos = video.nanos; partWhole = whole
+                }
+                var segDetail = ""
+                val found = if (segments != null) null else findTimer(pic, video.duration, fonts, null, otherKind = {
+                    endPart("F0-F3")
+                    val r = findSegments(pic, video.duration)
+                    segPlaces = r.places
+                    segments = r.found
+                    segmentTimes = r.held
+                    segDetail = "rows ${"%.1f".format(r.rowsSec)} s, checks ${"%.1f".format(r.checkSec)} s (${r.checked} rows), ${r.held.size} final-time readings"
+                    endPart("F4")
+                    segments != null
+                }, hint = hint as? TimerHint.Solid)
+                endPart(if (segDetail.isEmpty()) "F0-F2" else "F5-F7 solid")
+                if (found?.fromHint == true) fromHint = true
+                // the last kind: a seven-segment timer by its final times (as analyzeByItself, after the search)
+                var heldGrid: SegmentGrid? = null
+                if (segments == null && found!!.timer == null && found.choices.isEmpty()) {
+                    heldGrid = findHeldSegments(segmentTimes, pic)
+                    endPart("F7 seven segments")
+                }
+                val findSec = (System.nanoTime() - started - video.nanos) / 1e9
+                val findWhole = whole
+                val findAreas = areas
+                val s = segments
+                val kind = when {
+                    s != null -> "seven segments" + if (fromHint) " (where the last video's was)" else ""
+                    heldGrid != null -> "seven segments by final times"
+                    found!!.timer?.held == true -> "solid by final times"
+                    found.timer != null -> "solid running" + if (fromHint) " (where the last video's was)" else ""
+                    found.choices.isNotEmpty() -> "ASKS which number"
+                    else -> "NOT FOUND"
+                }
+                val solidPlaces = found?.places ?: 0
+                println("MEASURE $mode ${v.name}: $kind; finding ${"%.1f".format(findSec)} s without getting pictures, $findWhole whole pictures, " +
+                        "$findAreas area reads; solid places $solidPlaces, segment places $segPlaces, hint ${if (hint == null) "none" else hint.javaClass.simpleName}")
+                println("   parts: ${parts.joinToString(" | ")}" + if (segDetail.isEmpty()) "" else "; F4: $segDetail")
+                found?.notes?.forEach { println("   $it") }
+                // the scan, and the timer the next video starts from (only a running timer gives one, as in the app)
+                var scan: ScanResult? = null
+                var next: TimerHint? = null
+                if (s != null) {
+                    val timer = SegmentTracker.follow(s, pic, video.duration)
+                    next = TimerHint.Segments(timer.grid, video.at(video.duration / 2)!!.w, video.at(video.duration / 2)!!.h)
+                    if (scanToo) scan = scanSegments(timer, video.duration, video.frameSec, { video.frameTime(it) })
+                } else if (heldGrid != null) {
+                    if (scanToo) scan = scanHeldTimer({ t -> pic.at(t)?.let { HeldShown(heldSegmentRow(heldGrid, it)?.first?.text, null) } }, video.duration, video.frameSec, { video.frameTime(it) })
+                } else found!!.timer?.let { timer ->
+                    if (!timer.held) {
+                        val p = video.at(video.duration / 2)!!
+                        next = TimerHint.Solid(timer.numbers, timer.digitHeight, p.w, p.h, timer.examples.takeIf { it.isLearned })
+                    }
+                    if (scanToo) scan = if (timer.held) scanHeldTimer({ t -> pic.area(t, timer.area)?.let { timer.readHeld(it) } }, video.duration, video.frameSec, { video.frameTime(it) })
+                    else scanFoundTimer({ t -> pic.area(t, timer.area)?.let { timer.read(it)?.text } }, video.duration, timer.runningDecimals, timer.stoppedDecimals, video.frameSec, { video.frameTime(it) })
+                }
+                val totalSec = (System.nanoTime() - started - video.nanos) / 1e9
+                scan?.let { sc ->
+                    println("   scan: ${sc.solves.size} solves ${sc.solves.map { "%.3f %s%s".format(Locale.ROOT, it.stopSec, it.timeText, if (it.note.isEmpty()) "" else " (check)") }}; " +
+                            "${whole - findWhole} whole pictures, ${areas - findAreas} area reads; all ${"%.1f".format(totalSec)} s without getting pictures")
+                }
+                if (next != null) last = next
+                video.close()
+            }
+        }
+    }
+
+    /**
+     * (4.0-N) The search log, as Find solves writes it on the phone (SearchLog.kt, SearchLogFile), for choosing when a search is no
+     * longer worth going on. Each video alone (no timer of a video before), in the app's order: the timer held up at the end, the solid
+     * search with the seven segments after its first places, the final times, the end as a last resort. Work leaves out getting the
+     * pictures (ffmpeg here, the decoder on the phone), so compare pictures and places, not seconds. CUBECUT_SEARCHLOG=1 for every video
+     * in CUBECUT_REF and its competition folder (a copy of one is left out), or a part of the names. Writes work/searchlog/pc-TIME.txt;
+     * measures only, checks nothing.
+     */
+    @Test
+    fun logsTheSearchLikeTheApp() {
+        val wanted = System.getenv("CUBECUT_SEARCHLOG").orEmpty()
+        assumeTrue("set CUBECUT_SEARCHLOG=1 to run", wanted.isNotEmpty())
+        val fonts = DigitShapes.from(DrawnTime.styles)
+        val all = (dir.listFiles().orEmpty().toList() + File(dir, "competition").listFiles().orEmpty())
+            .filter { it.name.endsWith(".mp4") && (wanted == "1" || wanted in it.name) }
+        // (a competition video and its copy have the same size: the competition one is kept)
+        val files = all.sortedBy { if (it.parentFile.name == "competition") 0 else 1 }.distinctBy { it.length() }.sortedBy { it.name }
+        val stamp = java.text.SimpleDateFormat("yyyyMMdd-HHmm", Locale.ROOT).format(java.util.Date())
+        val out = File(dir, "work/searchlog/pc-$stamp.txt")
+        out.parentFile.mkdirs()
+        for (f in files) {
+            val video = FfmpegVideo(f)
+            var pictures = 0
+            var size = ""
+            val pic = object : PicAt {
+                override fun at(t: Double): GrayPic? { pictures++; return video.at(t)?.also { if (size.isEmpty()) size = "${it.w} x ${it.h}" } }
+                override fun area(t: Double, area: Area): AreaPic? { pictures++; return video.at(t)?.let { AreaPic.of(it, area) } }
+            }
+            val log = SearchLog({ pictures }) { System.nanoTime() - video.nanos }
+            log.line("start", "hint" to "none", "near" to false, "ready" to 0.0)
+            val endNotes = ArrayList<String>()
+            var moved = false
+            val end = findEndDisplay(pic, video.duration, notes = endNotes) { moved = it }
+            val endFits = end != null && fitsOneSolve(end, video.duration)
+            log.line("end", "took" to log.work(), "result" to (end?.text ?: "none"), "taken" to endFits, "moved" to moved, "note" to endNotes.joinToString("; "))
+            val kind = if (endFits) {
+                log.line("found", "stage" to "end", "first" to true)
+                "shown at the end"
+            } else {
+                var segments: FoundSegments? = null
+                var segmentTimes: List<Pair<Sighting, SegmentGrid>> = emptyList()
+                val found = findTimer(pic, video.duration, fonts, null, otherKind = {
+                    val r = findSegments(pic, video.duration, log = log)
+                    segments = r.found
+                    segmentTimes = r.held
+                    segments != null
+                }, log = log)
+                val timer = found.timer
+                when {
+                    segments != null -> "seven segments"
+                    timer != null -> if (timer.held) "solid digits, by its final times" else "solid digits"
+                    found.choices.isNotEmpty() -> "two numbers ran: asks which one"
+                    else -> {
+                        val from = log.work()
+                        val grid = findHeldSegments(segmentTimes, pic)
+                        log.line("event", "stage" to "segheld", "took" to log.work() - from, "readings" to segmentTimes.size, "result" to if (grid == null) "none" else "timer")
+                        when {
+                            grid != null -> { log.line("found", "stage" to "segheld"); "seven segments, by its final times" }
+                            end != null -> { log.line("found", "stage" to "end", "first" to false); "shown at the end" }
+                            else -> "not found"
+                        }
+                    }
+                }
+            }
+            val work = log.work()
+            val state = when (kind) { "not found" -> "NO_TIMER"; "two numbers ran: asks which one" -> "ASKS"; else -> "DONE" }
+            val head = listOf(
+                "title" to f.name, "dur" to video.duration, "fps" to 1 / video.frameSec, "size" to size, "build" to "pc",
+                "when" to java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.ROOT).format(java.util.Date()), "run" to 0, "near" to false
+            )
+            out.appendText(logLine("video", head) + log.text + logLine("result", listOf("state" to state, "timer" to kind, "find" to work, "pictures" to pictures)))
+            println("SEARCHLOG ${f.name}: $kind, ${"%.1f".format(Locale.ROOT, work)} s without getting pictures, $pictures pictures")
+            video.close()
+        }
+        println("SEARCHLOG written to $out")
+    }
+
     /** The whole chain on the first video, with the picture moved after a third and again after two thirds of it. */
     @Test
     fun smallCameraMoves() {
-        val v = videos().first { it.name.startsWith("ref_cstimer") }
+        // csTimer 01, as documented (algorithms.md); "ref_cstimer" alone picked digital 1 once it was added. CUBECUT_MOVES_VIDEO: another one
+        val wanted = System.getenv("CUBECUT_MOVES_VIDEO") ?: "ref_cstimer_old_01"
+        val v = videos().first { it.name.startsWith(wanted) }
         val key = places(v).readLines().filter { !it.startsWith("#") && it.isNotBlank() }
             .map { l -> l.split(" ").let { ExpectedSolve(it[1].toDouble(), it[0]) } }
         // per stage: shift right, shift down (pixels of a 1080 x 1920 frame), zoom, turn (degrees)
@@ -340,6 +737,20 @@ class ReferenceVideoTest {
         val duration: Double = text("ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", file.path).trim().toDouble()
         val frameSec: Double = duration / times.size
         var nanos = 0L                                          // spent getting pictures
+
+        /**
+         * (4.0) The phone's GraySource.setNear, imitated: with CUBECUT_REF_NEAR=n (frames, may be negative) every half-second step of a
+         * scan ([stepsNear], while not [exact]) is the frame n frames after the one asked for, the worst a step may land on the phone;
+         * [frameTime] tells that frame's time. Frame by frame ([exact]) the frame itself, as on the phone.
+         */
+        val shift: Int = System.getenv("CUBECUT_REF_NEAR")?.toIntOrNull() ?: 0
+        var stepsNear = false
+        var exact = false
+        private val shifted get() = shift != 0 && stepsNear && !exact
+        private val keptNear = LinkedHashMap<Int, GrayPic>()
+        private var nearSteps: Process? = null
+        private var nearIn: DataInputStream? = null
+        private var nextNear = 0
         private val kept = LinkedHashMap<Int, GrayPic>()        // by frame number
         private val keptSteps = LinkedHashMap<Int, GrayPic>()   // by half second
         private var steps: Process? = null
@@ -356,7 +767,23 @@ class ReferenceVideoTest {
 
         private fun get(t: Double): GrayPic? {
             val k = Math.round(t * 2).toInt()
-            if (abs(t * 2 - k) < 1e-6) {
+            val stepLike = abs(t * 2 - k) < 1e-6
+            if (stepLike && shifted) {
+                keptNear[k]?.let { return it }
+                if (nearSteps == null) openNear()
+                if (k >= nextNear && k - nextNear < 40) {
+                    var p: GrayPic? = null
+                    while (nextNear <= k) { p = readNear(); nextNear++ }
+                    if (p != null) {
+                        keptNear[k] = p
+                        while (keptNear.size > 20) keptNear.remove(keptNear.keys.first())
+                        return p
+                    }
+                }
+                val i = ((nearest(t) ?: return null) + shift).coerceIn(times.indices)
+                return frames(i, 1).firstOrNull()
+            }
+            if (stepLike && !(shift != 0 && stepsNear && exact)) {
                 keptSteps[k]?.let { return it }
                 if (steps == null && k == 0) openSteps()        // a scan begins: from here on the half seconds come in order
                 if (steps != null && k >= nextStep && k - nextStep < 40) {
@@ -378,7 +805,25 @@ class ReferenceVideoTest {
             return kept[i]
         }
 
-        fun frameTime(t: Double): Double = nearest(t)?.let { times[it] } ?: t
+        fun frameTime(t: Double): Double {
+            val i = nearest(t) ?: return t
+            val k = Math.round(t * 2).toInt()
+            return if (shifted && abs(t * 2 - k) < 1e-6) times[(i + shift).coerceIn(times.indices)] else times[i]
+        }
+
+        /** The half seconds as [shift] frames later: every frame's time moved back by that much, then two a second as usual. */
+        private fun openNear() {
+            val d = "%.6f".format(Locale.ROOT, shift * frameSec)
+            val p = ProcessBuilder("ffmpeg", "-v", "error", "-hwaccel", "cuda", "-i", file.path, "-vf", "setpts=PTS-$d/TB,fps=2:round=up", "-f", "rawvideo", "-pix_fmt", "gray", "-").start()
+            nearSteps = p
+            nearIn = DataInputStream(BufferedInputStream(p.inputStream, 1 shl 22))
+        }
+
+        private fun readNear(): GrayPic? = try {
+            GrayPic(w, h, ByteArray(w * h).also { nearIn!!.readFully(it) })
+        } catch (e: EOFException) {
+            null
+        }
 
         private fun nearest(t: Double): Int? {
             if (t < 0 || t > duration) return null
@@ -409,6 +854,7 @@ class ReferenceVideoTest {
         }
 
         fun close() {
+            nearSteps?.destroy()
             steps?.destroy()
         }
 
