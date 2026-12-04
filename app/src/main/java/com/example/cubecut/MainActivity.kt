@@ -1584,7 +1584,7 @@ fun EditorScreen(request: EditorRequest, onClose: (Long?, Double?) -> Unit) {
                             listOf(
                                 "Is the timer in view and readable while it runs?",
                                 "Put the playhead on the first frame of a final time and tap Add a missed solve.",
-                                "Stackmat, GAN and phone timer apps aren't read yet: add their solves this way."
+                                "Some timers aren't read yet: add their solves this way."
                             )
                         )
                     }
@@ -1969,7 +1969,7 @@ fun EditorScreen(request: EditorRequest, onClose: (Long?, Double?) -> Unit) {
                             "CubeCut finds the timer and reads it along the whole video. About $estMin min (an estimate).",
                             listOf(
                                 "You can use other apps meanwhile. A notification shows progress.",
-                                "Don't close CubeCut from your recent apps. That stops it.",
+                                "It goes on if you close CubeCut from your recent apps.",
                                 "You can cancel any time."
                             )
                         )
