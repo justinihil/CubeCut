@@ -16,7 +16,7 @@ The saved data is upgraded to database v13 on first start.
 
 ### Added
 - **How to film:** the set-ups CubeCut reads well (a timer app on a screen, a timer on the desk, a competition solve), each with a short animation. It opens by itself the first time you start CubeCut; after that, tap the ⓘ next to *Import video*, or *How to film* under *Couldn't find the timer* in the editor.
-- A competition solve whose clip leaves the scramble out asks **Did the clip start before your solve?** over the video when you view it, until you answer (*Yes*, or *No* to go to the padding). The padding in the viewer and the editor's Edit window asks it too. *Export N clips?* says how many ticked competition clips may start late, with **Watch them** to look at each one first.
+- A competition solve whose clip leaves the scramble out asks **Did the clip start before your solve?** over the video when you view it, until you answer (*Yes*, or *No* to go to the padding). The padding in the viewer and the editor's Edit window asks it too. *Export N clips?* says how many ticked competition clips may start late, and how many ticked clips still need a check, with **Watch them** to look at each one first.
 - A small line under the editor's solves, in its *Solve cards* ⓘ and in *How to film*: CubeCut can miss a solve or misread a time.
 - **Join the Discord** for help, ideas and bug reports: in the ⋮ menu and the About window. The line at the bottom says so too. CubeCut only hands the link to Discord or your browser; it still never goes online.
 - The About window shows the version, to mention in a bug report.

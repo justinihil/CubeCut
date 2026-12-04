@@ -2963,7 +2963,17 @@ fun GalleryScreen(ui: GalleryUiState, onOpenEditor: (EditorRequest) -> Unit) {
                 asksWhileChoosing = ui.detailAsksStart,
                 onSolveDeleted = { c ->
                     ui.detail = null
-                    ui.selected = ui.selected - c.listKey
+                    // (4.0) the solves after it move up a number, so their ticks ("video:number") move with them; before, a tick
+                    // landed on the solve after the one ticked (reachable from Watch them, which opens clips that need a check)
+                    val prefix = "${c.footage.id}:"
+                    ui.selected = ui.selected.mapNotNull { k ->
+                        val i = if (k.startsWith(prefix)) k.removePrefix(prefix).toIntOrNull() else null
+                        when {
+                            k == c.listKey -> null
+                            i != null && i > c.index -> prefix + (i - 1)
+                            else -> k
+                        }
+                    }.toSet()
                     ui.refresh++
                     message = "Deleted: " + c.title
                 }
@@ -2980,6 +2990,12 @@ fun GalleryScreen(ui: GalleryUiState, onOpenEditor: (EditorRequest) -> Unit) {
             // (4.0, owner 2026-12-03) competition clips that may start after their solve: one warning here, and Watch them opens them one
             // by one with the start question (the clips the viewer would ask about: not those that need a check for another reason)
             val late = chosen.filter { !it.footage.isSingle && it.index >= 0 && !it.needsCheck && mayStartLate(it.cut) }
+            // (4.0, owner 2026-12-04) ticked clips that still need a check (their time or their clip may be wrong): one more line, and
+            // Watch them opens these too; in the viewer each shows its check line with It's fine / Not a solve. A misread competition
+            // time (13.609 read 3.609) is both: flagged, and its clip starts late without the scramble.
+            val flagged = chosen.filter { it.needsCheck }
+            val lateKeys = late.map { it.listKey }.toSet()
+            val toWatch = chosen.filter { it.needsCheck || it.listKey in lateKeys }
             // Nothing exported before: a plain "Export N clips?". Some exported before: the title says so, a note says what exporting
             // again does, and the choices are stacked buttons, the new clips only first.
             AlertDialog(
@@ -3000,6 +3016,13 @@ fun GalleryScreen(ui: GalleryUiState, onOpenEditor: (EditorRequest) -> Unit) {
                                 kind = NoteKind.CHECK,
                                 text = "${clipsText(late.size, "competition clip")} may start after the solve. " +
                                         if (late.size == 1) "Best to watch it before exporting." else "Best to watch each one before exporting."
+                            )
+                        }
+                        if (flagged.isNotEmpty()) {
+                            InfoNote(
+                                kind = NoteKind.CHECK,
+                                text = if (flagged.size == 1) "1 clip still needs a check. Its time or its clip may be wrong."
+                                    else "${flagged.size} clips still need a check. Their times or clips may be wrong."
                             )
                         }
                         if (again > 0) {
@@ -3032,9 +3055,9 @@ fun GalleryScreen(ui: GalleryUiState, onOpenEditor: (EditorRequest) -> Unit) {
                             }
                         }
                         Row {
-                            if (late.isNotEmpty()) {
-                                TextButton(onClick = { askExport = false; ui.openViewer(late, late.first(), asksStart = true) }) {
-                                    Text(if (late.size == 1) "Watch it" else "Watch them")
+                            if (toWatch.isNotEmpty()) {
+                                TextButton(onClick = { askExport = false; ui.openViewer(toWatch, toWatch.first(), asksStart = true) }) {
+                                    Text(if (toWatch.size == 1) "Watch it" else "Watch them")
                                 }
                             }
                             TextButton(onClick = { askExport = false }) { Text("Cancel") }
