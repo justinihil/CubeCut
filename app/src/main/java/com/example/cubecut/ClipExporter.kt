@@ -44,14 +44,21 @@ data class CutItem(
     val userNote: String = "",            // your own note about this solve, written in the Gallery (the social media buttons add the platform's name to it)
     val edited: Boolean = false,          // true once you changed this cut yourself (its scramble, time, position, note, check, tags, penalty, buffers or Shared on) or added it: Find solves then leaves it alone
     val reviewed: Boolean = false,        // you marked its "check" as looked at: its scan note and timing warnings stop flagging it (a solve with no clip stays flagged)
-    val puzzle: String = "",              // the puzzle tag set on this clip itself ("" = follows its video's tag)
-    val category: String = "",            // the category tag set on this clip itself ("" = follows its video's tag)
+    val puzzle: String = "",              // the event tag set on this clip itself ("" = follows its video's tag, NO_TAG = none)
     val plus2Count: Int = 0,              // how many +2 penalties (0 = none); the time shown on the timer stays in timeText
     val dnf: Boolean = false,             // the solve counts as DNF; timeText still holds what the timer showed
     val beforePad: Double? = null,        // this clip's own "before" buffer in seconds (null = follows the video's slider)
     val afterPad: Double? = null,         // this clip's own "after" buffer in seconds (null = follows the video's slider)
-    val sharedOn: List<String> = emptyList()   // where you shared it, as names from SOCIAL_PLATFORMS
+    val sharedOn: List<String> = emptyList(),  // where you shared it, as names from SOCIAL_PLATFORMS
+    val seenMs: Long = 0L,                // (4.0-D) when its clip was first opened in the viewer or exported (0 = not yet: "New")
+    val cube: String = ""                 // (4.0-F) the cube model set on this clip itself ("" = follows its video's, NO_TAG = none)
 )
+
+/**
+ * (4.0-D) A clip the user hasn't looked at yet: found by a scan, never opened in the viewer or exported. A cut the user changed or
+ * added (`edited`) has been seen in the editor, so it never counts as new.
+ */
+val CutItem.isNew: Boolean get() = seenMs == 0L && !edited
 
 /** The note on a cut added by hand (Add a missed solve). It is not a reason to check the cut. */
 const val ADDED_BY_YOU_NOTE = "added by you"
@@ -62,8 +69,12 @@ const val ADDED_BY_YOU_NOTE = "added by you"
  */
 const val SAME_SOLVE_SEC = 0.05
 
-/** True if the scan left a note on this cut that you haven't marked as checked yet. */
-fun CutItem.noteNeedsCheck(): Boolean = !reviewed && note.isNotEmpty() && note != ADDED_BY_YOU_NOTE
+/**
+ * True if the scan left a note on this cut that you haven't marked as checked yet. (Owner, 2026-11-29) A time read at the end
+ * ([END_NOTE]) isn't one: every competition solve would be flagged. Its note stays, as the mark for its extra time before. (4.0-N)
+ * [END_UNSURE_NOTE] is: another time was read there too.
+ */
+fun CutItem.noteNeedsCheck(): Boolean = !reviewed && note.isNotEmpty() && note != ADDED_BY_YOU_NOTE && note != END_NOTE
 
 /** One video file that will be exported. */
 class Clip(
@@ -101,6 +112,7 @@ fun parseTimeSeconds(text: String): Double? {
  * instead, for its own clip only; a cut without one gets exactly the clip it got before per-clip buffers existed.
  *
  * Every clip ends [afterPad] seconds after the first frame that shows the time (the stop).
+ * (4.0-L) A solve read from a timer held up at the end (note END_NOTE or END_UNSURE_NOTE) gets END_EXTRA_BEFORE more before it: its stop is a guess.
  *  - With the scramble (includeScramble = true): it starts where the PREVIOUS CUT ended (the first one at 0:00), whether or not
  *    that previous cut is switched on. So a solve you left out is never dragged into the next clip; its scramble is not
  *    included either. The start is never later than the solve start minus [beforePad], so the solve is always fully inside.
@@ -118,8 +130,8 @@ fun computeClips(items: List<CutItem>, beforePad: Double, afterPad: Double, dura
     var number = 0
     for (i in order) {
         val item = items[i]
-        if (!item.included && item.note.startsWith(SolveAnalyzer.LEFTOVER_NOTE_START)) continue   // same as deleted
-        val before = item.beforePad ?: beforePad
+        if (!item.included && item.note.startsWith(LEFTOVER_NOTE_START)) continue   // same as deleted
+        val before = (item.beforePad ?: beforePad) + (if (isReadAtTheEnd(item.note)) END_EXTRA_BEFORE else 0.0)
         val after = item.afterPad ?: afterPad
         val end = if (durationSec > 0) min(item.stopSec + after, durationSec) else item.stopSec + after
         if (end - previousEnd < 1.0) continue          // two cuts too close together: skip the second one
@@ -204,7 +216,7 @@ object ClipExporter {
 
     /**
      * "Sunday practice_Solve_03_11.263s.mp4" ([prefix] = the session's title), or "..._Solve_03_unknown.mp4" when the time is not known.
-     * (3.2-B) A tagged clip has its tag after the title: "Sunday practice_3x3 OH_Solve_03_11.263s.mp4" ([tag] = tagLabel, "" = not tagged).
+     * (3.2-B) A tagged clip has its tag after the title: "Sunday practice_3x3 OH_Solve_03_11.263s.mp4" ([tag] = the event, "" = not tagged).
      * (3.2-C) A penalty changes the time part: "..._Solve_03_13.263s_plus2.mp4", "..._Solve_03_DNF_11.263s.mp4" (see fileTimePart).
      * Numbered like the Gallery ("Solve 3 of 20"), so clips from different videos never get the same name. Without a prefix (never
      * the case now, every export passes the title) it is just "Solve_03_11.263s.mp4", with the same numbering.

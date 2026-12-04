@@ -44,12 +44,16 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 
 // ---------------------------------------------------------------------------------------
-// (3.2-B) The window that sets a puzzle and type tag. Used for a whole video (the editor's Setup box, the import question, the
-// Gallery's Footage menu) and for clips (a Gallery selection, the viewer sheet). The stored values are explained in Tags.kt.
+// (3.2-B) The window that sets the event tag (4.0: was a puzzle and a type). Used for a whole video (the editor's Setup box, the import question, the
+// Gallery's Sessions menu) and for clips (a Gallery selection, the viewer sheet). The stored values are explained in Tags.kt.
+// (4.0-F) It shows the kinds it is given (TagKind): also the cube model (your own list) and, for videos, the place.
 // ---------------------------------------------------------------------------------------
 
-/** What a tag window chose, as stored values (see Tags.kt). null = leave each clip as it is (only when the clips were mixed). */
-class TagChoice(val puzzle: String?, val category: String?)
+/**
+ * What a tag window chose, as stored values (see Tags.kt). null = leave each clip or video as it is (when they were mixed, or the
+ * window didn't show that kind). [puzzle] is the event (stored in the `puzzle` columns, see Tags.kt).
+ */
+class TagChoice(val puzzle: String?, val cube: String? = null, val place: String? = null)
 
 // the buttons that are not a name (a name is stored as it is)
 private const val PICK_FOLLOW = "\u0001follow"
@@ -57,11 +61,11 @@ private const val PICK_NONE = "\u0001none"
 private const val PICK_OTHER = "\u0001other"
 
 /**
- * One half of the window (Puzzle or Type): the chosen button (null = nothing yet, the clips are mixed) and the typed "Other" name.
+ * One part of the window (Event, Cube or Place): the chosen button (null = nothing yet, the clips are mixed) and the typed "Other" name.
  * [follow] is the video's tag for clips of one video: then "as the video" has no button of its own, the video's tag is simply
  * chosen, and choosing it stores "" (normalizeClipTag). For clips of several videos ([follow] null) "As each video" stays a button.
  */
-private class TagSection(given: String?, val known: List<String>, val forClip: Boolean, val follow: String?) {
+private class TagSection(given: String?, val known: List<String>, val forClip: Boolean, val follow: String?, val typed: Boolean = true) {
     val oneVideo = forClip && follow != null
     private val start = if (oneVideo && given != null) resolveTag(given, follow!!) else given
     var pick by mutableStateOf(
@@ -70,6 +74,7 @@ private class TagSection(given: String?, val known: List<String>, val forClip: B
             forClip && start == "" && !oneVideo -> PICK_FOLLOW
             start == "" || start == NO_TAG -> PICK_NONE
             start in known -> start
+            !typed -> null
             else -> PICK_OTHER
         }
     )
@@ -102,7 +107,7 @@ private fun TagChip(label: String, selected: Boolean, logo: String = "", onClick
         selected = selected,
         onClick = onClick,
         label = { Text(label, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal) },
-        // a puzzle button shows its logo (the solid blue already marks the chosen one); other buttons get a tick when chosen
+        // an event button shows its puzzle's logo (the solid blue already marks the chosen one); other buttons get a tick when chosen
         leadingIcon = if (logo.isNotEmpty()) ({
             PuzzleIcon(logo, if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary, 18.dp)
         }) else if (selected) ({ Text("✓", fontWeight = FontWeight.Bold) }) else null,
@@ -119,9 +124,9 @@ private fun TagChip(label: String, selected: Boolean, logo: String = "", onClick
 }
 
 /**
- * The tag window. [puzzle] / [category]: the stored values to start from (null = the clips differ, nothing is chosen).
+ * The tag window. [puzzle]: the stored event to start from (null = the clips differ, nothing is chosen).
  * [forClip]: the window sets clips: its "Not tagged" overrides the video's tag, and clips of several videos get "As each video".
- * [followPuzzle] / [followCategory]: the clips' video's tags (null = clips from several videos). The video's tag is shown as chosen
+ * [followPuzzle]: the clips' video's event (null = clips from several videos). The video's tag is shown as chosen
  * for a clip that follows it, and choosing it makes the clip follow it again.
  * [intro]: one short line at the top. [dismissLabel]: "Cancel", or "Decide later" for the import question.
  */
@@ -130,21 +135,31 @@ private fun TagChip(label: String, selected: Boolean, logo: String = "", onClick
 fun TagDialog(
     title: String,
     puzzle: String?,
-    category: String?,
     forClip: Boolean,
     followPuzzle: String? = "",
-    followCategory: String? = "",
     intro: String? = null,
     dismissLabel: String = "Cancel",
+    cube: String? = null,
+    place: String? = null,
+    followCube: String? = "",
+    kinds: List<TagKind> = listOf(TagKind.EVENT),
+    knownCubes: List<String> = emptyList(),
     onDismiss: () -> Unit,
     onDone: (TagChoice) -> Unit
 ) {
-    val puzzles = remember { TagSection(puzzle, PUZZLES, forClip, followPuzzle) }
-    val types = remember { TagSection(category, CATEGORIES, forClip, followCategory) }
+    // (4.0-F) one section per kind shown; a clip window never shows the place (it is the video's only)
+    val shown = kinds.filter { !forClip || it.clipMayDiffer }
+    val sections = remember {
+        mapOf(
+            TagKind.EVENT to TagSection(puzzle, EVENTS, forClip, followPuzzle),
+            TagKind.CUBE to TagSection(cube, knownCubes, forClip, followCube),
+            TagKind.PLACE to TagSection(place, PLACES, false, "", typed = false)
+        )
+    }
 
     @Composable
-    fun Section(label: String, s: TagSection, follow: String?) {
-        Text(label, style = MaterialTheme.typography.labelLarge)
+    fun Section(kind: TagKind, s: TagSection, follow: String?) {
+        Text(kind.label, style = MaterialTheme.typography.labelLarge)
         if (s.pick == null) {
             Text("Mixed. Pick one to set them all, or leave it.", style = MaterialTheme.typography.bodySmall)
         }
@@ -152,9 +167,9 @@ fun TagDialog(
             // clips of several videos can go back to each one's own video tag; for one video that is just its tag's button
             if (forClip && follow == null) TagChip("As each video", s.pick == PICK_FOLLOW) { s.pick = PICK_FOLLOW }
             for (name in s.known) {
-                TagChip(name, s.pick == name, logo = if (s.known === PUZZLES) name else "") { s.pick = name }
+                TagChip(name, s.pick == name, logo = if (kind == TagKind.EVENT) name else "") { s.pick = name }
             }
-            TagChip("Other", s.pick == PICK_OTHER) { s.pick = PICK_OTHER }
+            if (s.typed) TagChip(if (kind == TagKind.CUBE) "New cube" else "Other", s.pick == PICK_OTHER) { s.pick = PICK_OTHER }
             TagChip("Not tagged", s.pick == PICK_NONE) { s.pick = PICK_NONE }
         }
         if (s.pick == PICK_OTHER) {
@@ -162,7 +177,7 @@ fun TagDialog(
                 value = s.other,
                 onValueChange = { s.other = it },
                 singleLine = true,
-                placeholder = { Text("Type its name") },
+                placeholder = { Text(if (kind == TagKind.CUBE) "Its name, e.g. GAN 12" else "Type its name") },
                 modifier = Modifier.fillMaxWidth()
             )
         }
@@ -177,15 +192,22 @@ fun TagDialog(
                     InfoNote(intro)
                     Spacer(Modifier.height(10.dp))
                 }
-                Section("Puzzle", puzzles, followPuzzle)
-                Spacer(Modifier.height(12.dp))
-                Section("Type", types, followCategory)
+                for ((i, kind) in shown.withIndex()) {
+                    if (i > 0) Spacer(Modifier.height(12.dp))
+                    val follow = when (kind) {
+                        TagKind.EVENT -> followPuzzle
+                        TagKind.CUBE -> followCube
+                        TagKind.PLACE -> ""
+                    }
+                    Section(kind, sections.getValue(kind), follow)
+                }
             }
         },
         confirmButton = {
+            fun value(k: TagKind) = if (k in shown) sections.getValue(k).result() else null
             Button(
-                onClick = { onDone(TagChoice(puzzles.result(), types.result())) },
-                enabled = !puzzles.missingName && !types.missingName
+                onClick = { onDone(TagChoice(value(TagKind.EVENT), value(TagKind.CUBE), value(TagKind.PLACE))) },
+                enabled = shown.none { sections.getValue(it).missingName }
             ) { Text("Done") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text(dismissLabel) } }

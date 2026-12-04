@@ -17,33 +17,31 @@ flowchart TB
   subgraph UI["UI (Compose)"]
     MA["MainActivity.kt<br/>AppRoot · EditorScreen"]
     GA["Gallery.kt<br/>GalleryScreen · ClipViewer · GalleryUiState"]
-    TS["TimerSetupScreen.kt"]
     TL["Timeline.kt"]
-    NT["Notes.kt · Theme.kt"]
+    NT["Notes.kt · Theme.kt · FilmingGuide.kt"]
   end
   subgraph Domain["Pure logic (no Android UI)"]
-    SA["SolveAnalyzer.kt<br/>scan · vote · first frame"]
-    TF["SolidDigits.kt · TimerFinder.kt · FinderScan.kt · HeldFinder.kt · HeldScan.kt<br/>find, learn, scan without a setup"]
+    TF["SolidDigits.kt · TimerFinder.kt · FinderScan.kt · HeldFinder.kt · HeldScan.kt · EndDisplay.kt<br/>find, learn, scan"]
     SF["SegmentRows.kt · SegmentGrid.kt · SegmentFinder.kt · SegmentTracker.kt<br/>seven-segment timers"]
     MS["MissedSolves.kt<br/>where a solve may be missing"]
     RM["RescanMerge.kt<br/>merge · checks"]
     CE1["ClipExporter.kt<br/>CutItem · computeClips"]
   end
-  subgraph Vision["Image processing (OpenCV)"]
-    TR["TimerReader.kt<br/>TimerVision · ShapeFinder · TimerEngine"]
-    DR["DisplayReaders.kt<br/>DisplayReader seam"]
+  subgraph Vision["Frames"]
+    AU["AutoScan.kt<br/>analyzeByItself: video to the pure parts"]
     FS["FrameSource.kt<br/>CodecSource · RetrieverSource · AutoSource"]
   end
   subgraph Platform["Storage & platform"]
     SS["SessionStore.kt<br/>SQLite"]
     CE2["ClipExporter object<br/>MediaMuxer → MediaStore"]
     TH["Thumbnails.kt · MediaTools.kt"]
+    AQ["AnalysisQueue.kt<br/>Find solves for the whole app"]
     AS["AnalysisService.kt<br/>foreground notification"]
   end
-  MA --> SA & RM & CE1 & SS & TR & TL & TS & AS & TH
-  GA --> SS & CE1 & CE2 & RM & TH
-  SA --> FS & TR
-  TR --> DR
+  MA --> AQ & RM & CE1 & SS & TL & TH
+  GA --> AQ & SS & CE1 & CE2 & RM & TH
+  AQ --> AU & AS & SS & RM
+  AU --> FS & TF & SF & MS
   CE2 --> CE1
 ```
 
@@ -51,7 +49,6 @@ flowchart TB
 flowchart LR
   app[":app"] --> compose["Compose BOM + Material3<br/>(gradle/libs.versions.toml)"]
   app --> media3["androidx.media3 exoplayer + ui 1.10.1"]
-  app --> opencv["org.opencv:opencv 4.13.0"]
   app --> androidx["core-ktx · lifecycle-runtime · activity-compose"]
 ```
 The versions are defined in [app/build.gradle.kts](app/build.gradle.kts) and [gradle/libs.versions.toml](gradle/libs.versions.toml).
@@ -63,52 +60,54 @@ There is no nav graph. `AppRoot` (`MainActivity.kt`) holds `editor: EditorReques
 ```mermaid
 stateDiagram-v2
   [*] --> ClipsTab
-  ClipsTab --> FootageTab: swipe / tab
-  FootageTab --> ClipsTab: swipe / tab
+  ClipsTab --> SessionsTab: swipe / tab
+  SessionsTab --> ClipsTab: swipe / tab
   ClipsTab --> Selecting: long-press / drag
   Selecting --> ClipsTab: ✕ / Back
   Selecting --> ExportDialog: Export
-  FootageTab --> SessionOptions: ⋮
+  SessionsTab --> SessionOptions: ⋮
+  SessionsTab --> SelectingVideos: long-press
+  SelectingVideos --> SessionsTab: ✕ / Back
   ClipsTab --> ClipViewer: tap clip (ui.detail)
   Selecting --> ClipViewer: corner arrows
   ClipViewer --> ClipsTab: Back (flashClip)
   ClipViewer --> Editor: Editor button (seekSec)
-  FootageTab --> Editor: tap video (openFootage)
-  ClipsTab --> Editor: Import video (OpenDocument)
-  Editor --> FootageTab: Gallery button / Back (flashFootage)
+  SessionsTab --> Editor: tap video (openFootage)
+  ClipsTab --> SessionsTab: Import video (OpenMultipleDocuments; scans queued)
+  SessionsTab --> Editor: progress panel Open / Add by hand
+  Editor --> SessionsTab: Gallery button / Back (flashFootage)
   Editor --> ClipViewer: View on a card (ui.openClip)
-  Editor --> TimerSetup: Set up by hand (setupFrame != null)
-  TimerSetup --> Editor: Save / Cancel
 ```
-The Gallery and Editor both open `AboutDialog` from the credit line. The Gallery's ⋮ menu opens Settings, Sort, Filter and Recently deleted. Each dialog is a boolean or nullable "target" flag in the screen that owns it.
+The Gallery and Editor both open `AboutDialog` from the credit line (`AuthorCreditLine`, which also says *Join the Discord ›*). The Gallery's ⋮ menu opens Settings, Sort, Filter and Recently deleted, and *Join the Discord* (`openLink(DISCORD_URL)`, [ADR-0021](docs/adr/0021-link-out-to-the-discord.md)). Each dialog is a boolean or nullable "target" flag in the screen that owns it.
 
 ## Data flow
 
 ### Find solves
-`runFindSolves` first calls `analyzeByItself` (`AutoScan.kt`): `findTimer` → `scanFoundTimer`, or for a seven-segment timer `findSegments` → `SegmentTracker.follow` → `scanSegments`, on one frame source, no engine. Only when that finds no timer, or two numbers run, is a setup **by hand** used, the way drawn below ([ADR-0017](docs/adr/0017-finder-first-setup-by-hand-as-backup.md)). Without one it can end with a question (`TimerQuestionDialog`) or *Couldn't find the timer* (`NeedsUser`). From `mergeRescan` on both ways are the same.
+(4.0-B) Find solves runs in **`AnalysisQueue`**, for the whole app ([ADR-0018](docs/adr/0018-app-wide-analysis-queue.md)). The editor's `runFindSolves` saves the list, then `AnalysisQueue.enqueue`; the queue scans one video after another and saves the result itself; the editor (if open on that video) and the Gallery reload when it ends. A scan calls `analyzeByItself` (`AutoScan.kt`) on one frame source: `findTimer` → `scanFoundTimer`, or for a seven-segment timer `findSegments` → `SegmentTracker.follow` → `scanSegments`, or for a timer found by its final times `scanHeldTimer`. It can end with a question (`TimerQuestionDialog`) or *Couldn't find the timer* (`NeedsUser`); the solves are then added by hand. (Until 4.0-0 a timer set up by hand was the backup: [ADR-0017](docs/adr/0017-finder-first-setup-by-hand-as-backup.md).)
 ```mermaid
 sequenceDiagram
   participant E as EditorScreen.runFindSolves
-  participant S as SolveAnalyzer.analyze/scan
+  participant Q as AnalysisQueue
+  participant A as analyzeByItself (AutoScan)
   participant F as AutoSource (FrameSource)
-  participant T as TimerEngine.readDigitsGray
-  participant R as DisplayReader
+  participant P as finders and scans (pure)
   participant M as mergeRescan / checkCuts
   participant DB as SessionStore
-  E->>E: analyzing = true, startUsing(engine), AnalysisService.start
-  E->>S: Dispatchers.Default, isCancelled = cancelScan || !isActive
-  loop each read (memoised per ms)
-    S->>F: gray(t)
-    F-->>S: Mat (Y plane) or fallback retriever frame
-    S->>T: readDigitsGray(mat)
-    T->>R: read(binarised display, layout)
-    R-->>S: "12412" or null
+  E->>DB: saveSession (the list as it is), staleCuts = true
+  E->>Q: enqueue(footage) (analyzing = isBusy(footageId))
+  Q->>Q: AnalysisService.start, one video at a time
+  Q->>A: Dispatchers.Default, isCancelled = job.cancelAsked
+  loop each picture asked for
+    P->>F: gray(t)
+    F-->>P: GrayPic (Y plane) or fallback retriever frame
   end
-  S-->>E: ScanResult(FoundSolve list, readableFraction)
-  E->>DB: loadExports (exported stops)
-  E->>M: mergeRescan(saved, found, exportedStops)
-  E->>DB: markScanned, then the 400 ms debounced saveSession
-  E->>E: stopUsing(engine), AnalysisService.stop/notifyDone, analyzing = false
+  P-->>A: ScanResult(FoundSolve list, readableFraction, trace)
+  A-->>Q: AutoScanResult (scan, timer place, or the choices to ask)
+  Q->>DB: saveFoundTimer, loadCuts and loadExports again
+  Q->>M: mergeRescan(saved, found, exportedStops)
+  Q->>DB: saveSession, markScanned, saveHints
+  Q->>Q: job DONE / NO_TIMER / ASKS, finished++, AnalysisService.stop/notifyDone
+  Q-->>E: the job's state changes: loadCuts, loadHints, staleCuts = false
 ```
 
 ### Export (Gallery only)
@@ -124,8 +123,8 @@ Clips are never stored. Editor, Gallery and export all call `computeClips` on th
 
 ## Invariants (break these and something breaks)
 
-1. **Nothing touches the video, the timer engine or `cuts` while `analyzing` is true.** OpenCV objects, `TimerEngine`, `CodecSource` and `memoReader` are not thread-safe. Any new editor action must be disabled while `analyzing`. In the Gallery the equivalent guard is a running batch export (`batchDone >= 0`).
-2. **`TimerEngine` native memory is released by hand.** Every job wraps engine use in `startUsing(engine)` / `stopUsing(engine)`. A replaced engine goes through `retireEngine`. These are plain collections on the main thread, on purpose.
+1. **Nothing touches a video or its `cuts` while it is being scanned.** Since 4.0-B the lock is **per video**: `AnalysisQueue.isBusy(footageId)`. In the editor `analyzing` is that lock (or the debug scan report): any new editor action that changes the list must be disabled while it is true, and a list shown while its video is scanned is stale (`staleCuts`) and must never be saved. In the Gallery, Forget, Delete video and Reconnect are off for a busy video, and the equivalent guard for exports is a running batch export (`batchDone >= 0`). `CodecSource` and the scans' memos are not thread-safe: each scan opens its own.
+2. *(Gone in 4.0-0: the timer engine and its native memory went with the setup by hand. The number is kept so the others don't move.)*
 3. **`footageId` is set to null first and set last when the editor switches videos.** This stops the debounced autosave from writing one video's cuts into another video's record.
 4. **Any user change to a cut sets `edited = true`** (or `user_edited` in SQL). Otherwise a re-scan overwrites it. The all-clips scramble switch is a video setting, so it does **not** count. See [ADR-0013](docs/adr/0013-rescan-merge-keeps-user-edits.md).
 5. **Re-scan matching uses the solve span only, never the scramble.** See `sameSolve` in `RescanMerge.kt`.
@@ -144,27 +143,31 @@ Clips are never stored. Editor, Gallery and export all call `computeClips` on th
 
 | I want to change… | Look at |
 |---|---|
-| How solves are detected, voting, first-frame search | `SolveAnalyzer.scan` / `pickWinner` / `firstAppearance`; constants at the top of `SolveAnalyzer.kt`. Background in [algorithms](docs/algorithms.md#1-finding-solves) |
-| How digits are read; supported fonts | Found timers: `SolidDigits.kt`, `SegmentGrid.kt`. Set up by hand (backup): `TimerVision` in `TimerReader.kt`, `DisplayReaders.kt` |
+| How solves are detected, voting, first-frame search | `scanFoundTimer` (`FinderScan.kt`, steps at its top), `scanHeldTimer` (`HeldScan.kt`), `SegmentTracker.scanSegments`. Background in [algorithms](docs/algorithms.md#1-finding-solves) |
+| How digits are read; supported fonts | `SolidDigits.kt` (fonts in `assets/digit_shapes.bin`), `SegmentGrid.kt` |
 | Hints where a solve may be missing | `MissedSolves.kt` (pure), `MissedHintCard.kt` (the card); `SessionStore.saveHints` / `setHintDismissed`; `hints` / `hintCard` in `EditorScreen` |
 | Finding, following and scanning a seven-segment timer | `SegmentFinder.kt`, `SegmentTracker.kt`, `SegmentGrid.kt`, `SegmentRows.kt`; the scan itself is `FinderScan.kt` |
 | A timer that hides its running time or shows whole seconds | `HeldFinder.kt`, `HeldScan.kt`; `FoundTimer.readHeld` |
-| Finding the timer without a setup; the question which one | `TimerFinder.kt`, `FinderScan.kt`; `AutoScan.kt` (glue and dialog); `SessionStore.saveFoundTimer` / `timerPlaceOf` |
-| Timer setup screen and learning | `TimerSetupScreen.kt` (UI); `TimerVision.createSetup` (learning); `SessionStore.saveTimerSetup` / `timerCornersOf` (persistence) |
+| A timer held up to the camera at the end (competition videos) | `EndDisplay.kt` (`findEndDisplay`, `fitsOneSolve`), called first in `analyzeByItself` (`AutoScan.kt`); its line in *Copy report*: `ScanTiming.endSec` (`ScanProgress.kt`) |
+| When a search is worth going on: what each search saw at each place (debug builds) | `SearchLog.kt`, passed into `findTimer` / `findSegments` / `findSegmentsNear` from `analyzeByItself`; kept and saved by `SearchLogFile` (*Save log*, `ScanProgress.kt`); PC: `ReferenceVideoTest.logsTheSearchLikeTheApp`; read with `D:\CubeCutRef\tools\searchlog.py` |
+| Finding the timer; the question which one | `TimerFinder.kt`, `FinderScan.kt`; `AutoScan.kt` (glue and dialog); `SessionStore.saveFoundTimer` / `timerPlaceOf` |
 | Where frames come from, decoder speed | `FrameSource.kt` (`openFrameSource`, `calibrate`) |
-| Clip start/end, scramble, buffers | `computeClips` and `parseTimeSeconds` in `ClipExporter.kt`; one clip's own buffers: `PadEditor` (`ClipSettings.kt`) in the Edit window and the viewer sheet (`ClipViewer.setPads`, then *Re-export now?* and the old file's trash warning) |
+| Clip start/end, scramble, buffers | `computeClips` and `parseTimeSeconds` in `ClipExporter.kt`; one clip's own buffers: `PadEditor` (`ClipSettings.kt`; (4.0-M) past 8 s with `roomBefore`) in the Edit window and the viewer sheet
+ (`ClipViewer.setPads`, then *Re-export now?* and the old file's trash warning) |
 | Export file names and where files are written | `ClipExporter.fileName` / `safeTitle` / `openOutput`; the tag comes from `tagOf` in `exportFromSession` and `ClipViewer.doExport`; the penalty part from `fileTimePart` (`Penalty.kt`) |
 | Penalty (+2 / DNF), renaming an exported file | `Penalty.kt`; `PenaltyPicker` / `rememberExportRenamer` (`ClipSettings.kt`); the Edit window (`renameExportOf` in `EditorScreen`) and the viewer sheet (`ClipViewer.setPenalty`) |
 | Re-scan merge, timing checks ("too close", "overlap", "too fast") | `mergeRescan`, `checkCuts` in `RescanMerge.kt` |
-| Measuring a scan change (simulated and real footage) | `SolveAnalyzerScanTest` / `FakeDisplay` (`src/test`); ground-truth files in `src/test/resources/groundtruth/`; `GroundTruth.kt`; the debug *Scan report* (`ScanReport.kt`, `EditorScreen.runScanReport`). See [algorithms § 8](docs/algorithms.md#ground-truth-harness-33-a) |
+| Measuring a scan change (simulated and real footage) | `FinderScanTest`, `HeldTimerTest`, `SegmentFinderTest`, `MissedSolvesTest`, `ReferenceVideoTest` (`src/test`); ground-truth files in `src/test/resources/groundtruth/`; `GroundTruth.kt`; the debug *Scan report* (`ScanReport.kt`, `EditorScreen.runScanReport`). See [algorithms § 8](docs/algorithms.md#ground-truth-harness-33-a) |
 | Adding a missed solve | `startManualCut` (`MainActivity.kt`); `solveAtPlayhead` / `solveOverlappedBy` (`RescanMerge.kt`) |
-| Importing a video, re-import of a known video | An `OpenDocument` launcher (`picker` in `GalleryScreen`, which also handles relink, or in `EditorScreen`) → `keepAccess` → `findImportedBefore` (`Reimport.kt`; a known video shows `ReimportDialog` first) → the editor's "when a video is chosen" effect on `videoUri` → `SessionStore.openOrCreate` (returns `isNew`). (3.2-F) The Gallery asks `ImportKindDialog` first for a new video; a known single solve shows `KnownSingleDialog`; the editor's picker refuses a single solve |
-| Single solves | `SingleSolve.kt`; `clipsFor` / `singleRange` (`ClipExporter.kt`); `createSingle` / `updateSingle`, the missing-single case in `loadGallery`; in `Gallery.kt`: `exportable` (untrimmed = no export), the Footage tab and Filter list leave them out, the viewer's time bar (`ClipViewer.setTime`) and *Edit* (`singleEdit`), *Delete video* / *Forget this solve* |
+| Importing videos, re-import of a known video | (4.0-C) An `OpenMultipleDocuments` launcher (`importPicker` in `GalleryScreen`) → `keepAccess` → `findImportedBefore` (`Reimport.kt`; one video: `ReimportDialog` / `KnownSingleDialog`; several: known ones skipped) → `importNew` → `SessionStore.openOrCreate` → `AnalysisQueue.enqueue`. Reconnect has its own `OpenDocument` launcher (`picker`, `relinkFor`). The editor has no import since 4.0-C |
+| Single solves | Since 4.0-C any video with one solve: `isOneSolve`, `FootageKind` (the Sessions tab's switch). The old ones (3.2-F): `SingleSolve.kt`; `clipsFor` / `singleRange` (`ClipExporter.kt`); `updateSingle`, the missing-single case in `loadGallery`; in `Gallery.kt`: `exportable` (untrimmed = no export), the Sessions tab and Filter list leave them out, the viewer's time bar (`ClipViewer.setTime`) and *Edit* (`singleEdit`), *Delete video* / *Forget this solve* |
 | Check filter, stepping through checks, *It's fine* | `stepCut`, `checkCut`, the *Only show solves to check* filter (frozen list: `frozen`, `inList`, `freezeList`) and `needsCheck` in `EditorScreen`; `checkCuts` (`RescanMerge.kt`); `CutItem.noteNeedsCheck()` |
 | Database tables, migrations, video identity | `SessionStore.kt` (`Helper.onCreate` / `onUpgrade`, `openOrCreate`); [data-model](docs/data-model.md) |
 | What the Gallery shows, tags, "Solve deleted" | `SessionStore.loadGallery`, `GalleryClip` |
-| Puzzle and type tags | `Tags.kt` (lists, `resolveTag`, `tagLabel`), `TagDialog` (`TagPicker.kt`), logos `PuzzleIcon` / `PuzzleBadge` (`PuzzleIcons.kt`; a new puzzle in `PUZZLES` needs a case in `puzzleShapes` or it gets the plain cube); editor: Setup box section 3, the card untick and the import question in `EditorScreen`; Gallery: `TagFilterSection`, `setTagsForSelected` (whole video → `updateFootageTags`, like the scramble switch), the Footage menu and the viewer sheet (`ClipViewer.setTags`) |
-| Gallery sort / filter / persisted UI settings | `ClipKey`, `FootageSort`, `ExportFilter`, `sortClips`, `GalleryUiState` (`Gallery.kt`; tag and *Shared on* filters: `puzzleFilter`, `categoryFilter`, `sharedFilter`) |
+| Event, cube and place tags | `Tags.kt` (`TagKind`: the list of kinds; lists, `resolveTag`; (4.0-M) the event in the `puzzle` fields, `eventOf` / `clipEventOf` for data from before 4.0, `logoPuzzle`), (4.0-F) the video tags window `tagVideos` in `GalleryScreen` (Sessions ⋮, ticked sessions, the import of one video), `knownCubes`, the filters `cubeFilter` / `placeFilter` / `penaltyFilter`;  `TagDialog` (`TagPicker.kt`), logos `PuzzleIcon` / `PuzzleBadge` (`PuzzleIcons.kt`; a new puzzle in `LOGO_PUZZLES` needs a case in `puzzleShapes` or it gets the plain cube); editor: the card untick and the import question in `EditorScreen`; Gallery: `TagFilterSection`, `setTagsForSelected` (whole video → `updateFootageTags`, like the scramble switch), the Sessions ⋮ menu and the viewer sheet (its tag button under the title, `ClipViewer.setTags`) |
+| Adding a new tag kind | One entry in `TagKind` (`Tags.kt`); its columns (`SessionStore`: schema step, `FOOTAGE_SELECT`, `readFootage`, and `loadCuts` / `saveSession` if a clip may differ); `Backup.kt`; `withUserFieldsOf`; a section in `TagDialog` (`sections`, `follow`) and in the Filter window |
+| Gallery sort / filter / persisted UI settings | `ClipKey`, `FootageSort`, `ExportFilter`, `sortClips`, `GalleryUiState` (`Gallery.kt`; tag and *Shared on* filters: `puzzleFilter` (the event), `sharedFilter`; (4.0) `fasterThan`, `clearClipFilters`) |
+| Gallery groups with headings (4.0) | `Grouping.kt`; `clipRows` / `videoRows` in `GalleryScreen`, `ui.clipGroup` / `ui.footageByMonth` / `ui.folded`, `ClipGroupHeading` / `VideoGroupHeading`; (4.0-M) a heading's *Select all* while ticking: `clipGroupSelect` / `videoGroupSelect` → `GroupSelect` |
 | *Shared on* | The viewer sheet's chips (`ClipViewer.toggleSharedOn`, `SocialChip`); `toggleShared`, `sharedMatches`, `SOCIAL_PLATFORMS` (`SessionStore.kt`); the Filter dialog |
 | Multi-select, batch export and batch delete | `dragToSelect`, `selectable` / `exportable`, `runBatchExport`, `exportFromSession`, `setScrambleForSelected` (whole video → `SessionStore.setVideoScramble`), `startBatchTrash` and the `askDelete` dialog (`Gallery.kt`) |
 | Full-screen viewer, its player, its flicker | `ClipViewer`, `PlayerOverlay` (`Gallery.kt`); read [algorithms §6](docs/algorithms.md#6-viewer-still-to-video-handover) first |
@@ -172,8 +175,14 @@ Clips are never stored. Editor, Gallery and export all call `computeClips` on th
 | Timeline drawing, markers, taps | `Timeline.kt` (`onSeek`, `onPick`, `ClipBar`, `CROWDED_DP` / `ROOMY_DP`) |
 | Thumbnails and the Edit window's frame picture | `ThumbCache` (`Thumbnails.kt`): `get`, `peek`, `frame`, `timerFrame` (zoomed onto the timer) |
 | Notes, info buttons, message colours | `Notes.kt` (`InfoNote`, `InfoButton`, `kindOfMessage`) |
+| *How to film* and its drawings; the competition question | `FilmingGuide.kt` (`FilmingGuide`, `ShownLateNote`, `START_QUESTION`; which clips: `mayStartLate`; over the video: `ClipViewer.asksStart`, and *Watch them* in the *Export N clips?* window, in `Gallery.kt`); opened by `GalleryUiState.filmingGuideSeen` (first launch) and `showGuide` in `GalleryScreen` (the ⓘ) and `EditorScreen` (*Couldn't find the timer*) |
 | Colours, dark mode | `Theme.kt` (`CubeCutTheme`, `AppColors`, `ThemeMode`) |
-| Background notification during Find solves | `AnalysisService.kt` |
+| Background notification during Find solves | `AnalysisService.kt`, started and stopped by `AnalysisQueue` |
+| Ticking several videos (Sessions tab) | `GalleryUiState.selectingVideos` / `selectedVideos`, `toggleVideo`, `startVideoSelection`; `askDeleteVideos` → `startVideoTrash` (one `createTrashRequest`, `PendingTrash.videos`); `forgettingMany`. A busy video can't be ticked |
+| Scramble and padding for many clips at once | `ClipSettingsDialog` (`ClipSettings.kt`); in `GalleryScreen`: `clipSettingsFor` (`ClipSettingsAsk`), `applyClipSettings`, the *Clip settings* button and `ClipDefaultsDialog` (`newScramble` / `newBefore` / `newAfter`, used by `importNew`); `SessionStore.applyVideoClipSettings` |
+| The New badge | `cuts.seen_ms`, `CutItem.isNew`, `isNewClip`; marked by the viewer (`ClipViewer(onSeen)` → `markCutSeen`), `recordExports` and *Mark all as seen*; the filter is `GalleryUiState.newOnly` ([data-model](docs/data-model.md#new-clips-v10)) |
+| Progress panel, card marks, waiting scans after a restart | `ScanProgress.kt`; `scanBadgeText` (`Gallery.kt`); `footage.scan_state` and `AnalysisQueue.resume` (called by `AppRoot`) |
+| Find solves in the background, the queue, the per-video lock | `AnalysisQueue.kt` ([ADR-0018](docs/adr/0018-app-wide-analysis-queue.md)); in the editor `runFindSolves` and the effect on `scanJob`; in the Gallery the reload on `AnalysisQueue.finished` |
 | Trash, restore, Recently deleted | `createTrashRequest` launchers in `Gallery.kt` and `MainActivity.kt`; `SessionStore.setFootageTrashed` / `setExportTrashed` / `loadTrash` / `mediaStoreUriOf`; many exported files at once: `startBatchTrash` and `PendingTrash.batch` (one request) |
 | Destructive-action warnings | `DangerButton`, `EffectLine`, `FootageHeader` (`Gallery.kt`) |
 | Permissions, SDK, backup, signing | [docs/android.md](docs/android.md) |
@@ -183,10 +192,10 @@ Clips are never stored. Editor, Gallery and export all call `computeClips` on th
 ## Recipes
 
 ### New full-screen view or screen
-There is no router. Pick the composable that owns the context, either `GalleryScreen` or `EditorScreen`, and add a nullable state (`var x by remember { mutableStateOf<T?>(null) }`). Draw the view as an `if (x != null)` overlay at the end of the screen's root `Box`, and give it a `BackHandler` that clears the state. Copy `ClipViewer` (`ui.detail`) or `TimerSetupScreen` (`setupFrame`).
+There is no router. Pick the composable that owns the context, either `GalleryScreen` or `EditorScreen`, and add a nullable state (`var x by remember { mutableStateOf<T?>(null) }`). Draw the view as an `if (x != null)` overlay at the end of the screen's root `Box`, and give it a `BackHandler` that clears the state. Copy `ClipViewer` (`ui.detail`).
 - A view that must survive leaving the Gallery belongs in `GalleryUiState`, not `remember`.
-- Without its own `BackHandler`, Back falls through to the screen underneath. `TimerSetupScreen` has one.
-- If the view starts work on the video or engine, gate it on `analyzing` (invariant 1).
+- Without its own `BackHandler`, Back falls through to the screen underneath. `ClipViewer` has one.
+- If the view starts work on the video, gate it on `analyzing` (invariant 1).
 
 ### New dialog
 Use a boolean or a nullable "target" (`var confirmX by remember { mutableStateOf<Item?>(null) }`) and a Material3 `AlertDialog`. Write the text with `InfoNote`, `BulletLines` and `LeadAndBullets` (`Notes.kt`).

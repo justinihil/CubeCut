@@ -33,6 +33,9 @@ fun sightingsOf(t: Double, rows: List<TimeRow>): List<Sighting> =
 /** So many different times must be seen at one place. Two could be chance... */
 private const val VALUES_WANTED = 3
 
+/** (4.0-N) ...but two are enough for [mayHideItsTime]: the search goes on, to see more. */
+private const val CLUE_VALUES = 2
+
 /** ...read at least this well, and with this many digits: short ones are seen in all kinds of things. */
 private const val HELD_LIKENESS = 0.75f
 private const val HELD_DIGITS = 3
@@ -76,6 +79,25 @@ private class HeldPlace(first: Sighting) {
         val again = texts.size - texts.distinct().size
         val early = stays.zipWithNext().count { (a, b) -> b.first.t - a.second.t < shownSeconds(b.first.row.text) - EARLY_SEC }
         return again + early <= stays.size / 5
+    }
+}
+
+/**
+ * (4.0-N, owner 2026-12-02) A sign that a timer that hides its running time may be in the video, from the numbers [seen] so far: at one
+ * place, [CLUE_VALUES] different times, each seen in 2 pictures or more, not made of 1s only. Such a timer shows a new time after each
+ * solve, and it stays a while. A competition video has one solve; what the search reads there is mostly a patterned mat or a Stackmat's
+ * segments read as 1s ("1.11", "11.1", "111.11"). PC, the first 15 places: csTimer hidden 6 such times, flowtimer hidden 4, csTimer in
+ * whole seconds none (2 by place 30); of the owner's 53 not-found videos, by place 30 only a screen timer (20260817_050754).
+ */
+fun mayHideItsTime(seen: List<Sighting>): Boolean {
+    val places = ArrayList<HeldPlace>()
+    for (s in seen) {
+        val p = places.firstOrNull { it.has(s.row) }
+        if (p != null) p.seen.add(s) else places.add(HeldPlace(s))
+    }
+    return places.any { p ->
+        p.seen.filter { s -> shownSeconds(s.row.text) > 0 && s.row.text.any { it.isDigit() && it != '1' } }
+            .groupBy { it.row.text }.count { (_, s) -> s.map { it.t }.distinct().size >= 2 } >= CLUE_VALUES
     }
 }
 

@@ -136,7 +136,7 @@ class ComputeClipsTest {
 
     @Test
     fun leftoverCut_isTreatedAsDeleted() {
-        val leftover = cut(1.0, "8.000", included = false, note = SolveAnalyzer.LEFTOVER_NOTE_START + " when the video began")
+        val leftover = cut(1.0, "8.000", included = false, note = LEFTOVER_NOTE_START + " when the video began")
         val clips = computeClips(listOf(leftover, cut(60.0, "12.000")), 2.0, 3.0, 100.0)
         assertEquals(1, clips.size)
         assertEquals(0.0, clips[0].startSec, eps)   // the leftover doesn't move the scramble start
@@ -144,7 +144,7 @@ class ComputeClipsTest {
 
     @Test
     fun leftoverNote_onAnIncludedCut_isANormalSolve() {
-        val c = cut(30.0, "10.000", included = true, note = SolveAnalyzer.LEFTOVER_NOTE_START + " when the video began")
+        val c = cut(30.0, "10.000", included = true, note = LEFTOVER_NOTE_START + " when the video began")
         assertEquals(1, computeClips(listOf(c), 2.0, 3.0, 100.0).size)
     }
 
@@ -189,9 +189,35 @@ class ComputeClipsTest {
     @Test
     fun newFieldsOtherThanPads_neverMoveAClip() {
         val plain = listOf(cut(30.0, "10.000"), cut(60.0, "12.000", scramble = false))
-        val tagged = plain.map { it.copy(puzzle = "3x3", category = "OH", plus2Count = 2, dnf = true, sharedOn = listOf("TikTok")) }
+        val tagged = plain.map { it.copy(puzzle = "3x3 OH", plus2Count = 2, dnf = true, sharedOn = listOf("TikTok")) }
         val a = computeClips(plain, 2.0, 3.0, 100.0)
         val b = computeClips(tagged, 2.0, 3.0, 100.0)
         assertEquals(a.map { Triple(it.startSec, it.endSec, it.solveStartSec) }, b.map { Triple(it.startSec, it.endSec, it.solveStartSec) })
+    }
+
+    /** (4.0-L) A solve read from a timer held up at the end starts END_EXTRA_BEFORE earlier, on top of any padding; other solves don't. */
+    @Test
+    fun aSolveReadAtTheEndGetsMoreBefore() {
+        val clip = computeClips(listOf(cut(30.0, "8.332", note = END_NOTE, scramble = false)), 2.5, 2.5, 40.0).single()
+        assertEquals(30.0 - 8.332 - 2.5 - END_EXTRA_BEFORE, clip.startSec, 1e-9)
+        assertEquals(32.5, clip.endSec, 1e-9)
+        // its own padding too
+        val own = computeClips(listOf(cut(30.0, "8.332", note = END_NOTE, scramble = false).copy(beforePad = 1.0)), 2.5, 2.5, 40.0).single()
+        assertEquals(30.0 - 8.332 - 1.0 - END_EXTRA_BEFORE, own.startSec, 1e-9)
+        // with the scramble the only clip starts at 0:00 anyway; another note changes nothing
+        assertEquals(0.0, computeClips(listOf(cut(30.0, "8.332", note = END_NOTE)), 2.5, 2.5, 40.0).single().startSec, 1e-9)
+        assertEquals(30.0 - 8.332 - 2.5, computeClips(listOf(cut(30.0, "8.332", note = "check it", scramble = false)), 2.5, 2.5, 40.0).single().startSec, 1e-9)
+        // (4.0-N) also when another time was read there too
+        val unsure = computeClips(listOf(cut(30.0, "8.332", note = END_UNSURE_NOTE, scramble = false)), 2.5, 2.5, 40.0).single()
+        assertEquals(30.0 - 8.332 - 2.5 - END_EXTRA_BEFORE, unsure.startSec, 1e-9)
+    }
+
+    /** (Owner, 2026-11-29) A solve read at the end isn't flagged to check; another note still is. */
+    @Test
+    fun aSolveReadAtTheEndIsNotToCheck() {
+        assertEquals(false, cut(30.0, "8.332", note = END_NOTE).noteNeedsCheck())
+        assertEquals(true, cut(30.0, "8.332", note = "check it").noteNeedsCheck())
+        // (4.0-N, owner 2026-12-02) unless another time was read there too
+        assertEquals(true, cut(30.0, "8.332", note = END_UNSURE_NOTE).noteNeedsCheck())
     }
 }

@@ -13,15 +13,25 @@ android {
         applicationId = "com.example.cubecut"
         minSdk = 30
         targetSdk = 37
-        versionCode = 7
-        versionName = "3.3.0"
+        versionCode = 8
+        versionName = "4.0.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
+        // (4.0) the commit this APK was built from, for the Copy report: "+" = with changes not committed yet (owner, 2026-11-28)
+        fun git(vararg args: String): String = try {
+            providers.exec { commandLine("git", *args); isIgnoreExitValue = true }.standardOutput.asText.get().trim()
+        } catch (e: Exception) {
+            ""
+        }
+        val commit = git("rev-parse", "--short", "HEAD").ifEmpty { "unknown" }
+        val changed = git("status", "--porcelain", "--untracked-files=no").isNotEmpty()
+        buildConfigField("String", "COMMIT", "\"$commit${if (changed) "+" else ""}\"")
     }
 
     buildTypes {
         debug {
-            ndk { abiFilters += "arm64-v8a" }       // like release: an APK built here can be sent to the phone (66 MB, not 190)
+            ndk { abiFilters += "arm64-v8a" }       // like release (since 4.0-0 there are no native libraries, so this changes nothing)
         }
         release {
             ndk { abiFilters += "arm64-v8a" }
@@ -57,5 +67,4 @@ dependencies {
     debugImplementation(libs.androidx.compose.ui.tooling)
     implementation("androidx.media3:media3-exoplayer:1.10.1")
     implementation("androidx.media3:media3-ui:1.10.1")
-    implementation("org.opencv:opencv:4.13.0")
 }

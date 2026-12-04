@@ -17,10 +17,15 @@
 package com.example.cubecut
 
 import android.app.Activity
+import android.Manifest
+import android.content.ActivityNotFoundException
 import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.ContextWrapper
 import android.content.SharedPreferences
 import android.net.Uri
+import android.os.Build
 import android.os.SystemClock
 import android.provider.MediaStore
 import android.view.LayoutInflater
@@ -29,15 +34,24 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.border
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
@@ -63,6 +77,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.offset
@@ -76,6 +91,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
@@ -92,8 +108,10 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButton
@@ -161,8 +179,10 @@ import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
+import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -194,6 +214,12 @@ private const val THUMB_ASPECT = 0.75f
 /** The height in pixels of the still pictures shown in the full-screen viewer while swiping (bigger than the grid's). */
 private const val VIEWER_PICTURE_HEIGHT = 900
 
+/** (4.0-E) The warnings for several videos name at most this many, then "and N more". */
+private const val VIDEO_LIST_MAX = 5
+
+/** (4.0-C) The extra time before and after a solve that a newly imported video starts with, until Settings changes it (`newBefore`). */
+private const val NEW_VIDEO_PAD = 2.5f
+
 private const val MIN_COLUMNS = 2
 private const val MAX_COLUMNS = 6
 
@@ -212,27 +238,54 @@ private const val SKIP_STREAK_MS = 700L
 /** Viewer: how long the "−5 s" hint stays after the last double-tap skip. */
 private const val SKIP_HINT_MS = 700L
 
+/**
+ * Viewer: (4.0) "Did the clip start before your solve?" comes this long after the clip's first picture, so its start has been seen. Sooner
+ * covers the start while it plays; later and a short look at the clip misses the question.
+ */
+private const val START_ASK_DELAY_MS = 2500L
+
+/** Viewer: while choosing clips to export, the start question sits this far lower, under the corner's tick (42 dp) and scramble (about 32 dp). */
+private val START_ASK_BELOW_TICK = 90.dp
+
 // tag colours on top of pictures: fixed on purpose (a picture looks the same in light and dark mode); everything on a plain
 // background takes its colours from Theme.kt instead
 private val AMBER = Color(0xFFFFB74D)
 private val GREY = Color(0xFF757575)
 private val GREEN = Color(0xFF2E7D32)
 private val RED = Color(0xFFC62828)
+private val NEW_BLUE = Color(0xFF1565C0)        // (4.0-D) the "New" badge: over a picture, so a fixed colour
+
+/**
+ * (4.0-D) Is [c] shown as new? Not opened in the viewer or exported yet ([CutItem.isNew]), and not seen since the data loaded. An
+ * exported file whose solve is gone, or a clip with no solve, is never new.
+ */
+fun isNewClip(c: GalleryClip, ui: GalleryUiState?): Boolean =
+    c.cut.isNew && c.index >= 0 && !c.solveDeleted && c.exported == null && (ui == null || c.listKey !in ui.seenKeys)
 
 /**
  * A video or an exported clip that is about to be moved to the phone's trash (or brought back from it). [batch] holds the exported
  * clips ticked in the Gallery's selection (3.1-E): they all go in one trash request, so Android asks only once.
  */
-class PendingTrash(val footage: Footage?, val export: ExportedClip?, val trashing: Boolean, val batch: List<ExportedClip> = emptyList()) {
+class PendingTrash(
+    val footage: Footage?, val export: ExportedClip?, val trashing: Boolean, val batch: List<ExportedClip> = emptyList(),
+    val videos: List<Footage> = emptyList()     // (4.0-E) the videos ticked on the Sessions tab, in one request too
+) {
     val uriString: String get() = footage?.uri ?: export?.uri ?: ""
-    val name: String get() = footage?.title ?: export?.fileName ?: if (batch.size == 1) batch[0].fileName else "${batch.size} files"
+    val name: String get() = footage?.title ?: export?.fileName ?: if (videos.isNotEmpty()) "${videos.size} videos"
+        else if (batch.size == 1) batch[0].fileName else "${batch.size} files"
 }
+
+/**
+ * (4.0) What a *Clip settings* window changes: [wholeVideos] get it as their video setting (every clip follows it again); [clips] are
+ * ticked clips of videos only partly ticked, changed one by one.
+ */
+class ClipSettingsAsk(val title: String, val wholeVideos: List<Footage>, val clips: List<GalleryClip>)
 
 /** What the Gallery should point out after loading: a video on the Footage tab, or a clip on the Clips tab. */
 private class FlashTarget(val footageId: Long?, val clip: GalleryClip?)
 
 /** What the editor is asked to open: [uri] (null = an empty editor) and optionally the solve to jump to ([seekSec] = its stop time). */
-class EditorRequest(val uri: Uri?, val seekSec: Double? = null)
+class EditorRequest(val uri: Uri?, val seekSec: Double? = null, val atHint: Boolean = false)   // (4.0-G) atHint: seekSec is a hint's place
 
 // ---------------------------------------------------------------------------------------
 // sorting (clips can be sorted by up to three things at once: the first decides, the next one breaks ties)
@@ -257,6 +310,50 @@ enum class ClipKey(val label: String, val short: String) {
         }
     }
 }
+
+/** (4.0) The Sessions tab's filter (owner, 2026-11-26): how each video's scan stands. */
+enum class ScanFilter(val label: String) {
+    ANY("Any"),
+    NOT_SCANNED("Not scanned"),          // never scanned, not waiting or being scanned, and not "Timer not found"
+    NO_TIMER("Timer not found"),
+    TO_CHECK("To check");                // (owner, 2026-11-27) solves to check and places where one may be missing: both need a look
+
+    companion object {
+        fun from(name: String?): ScanFilter = ScanFilter.entries.firstOrNull { it.name == name } ?: ANY
+    }
+}
+
+/** (4.0-C) Which videos the Sessions tab lists (owner, 2026-11-26): a switch at its top. */
+enum class FootageKind(val label: String) {
+    ALL("All"),
+    SESSIONS("Sessions"),
+    SINGLES("Single solves");
+
+    companion object {
+        fun from(name: String?): FootageKind = FootageKind.entries.firstOrNull { it.name == name } ?: ALL
+    }
+}
+
+/**
+ * (4.0) Does video [f] pass the Sessions tab's scan filter? [job]: its job in the scan queue, if any; [hints]: its places to check;
+ * [checks]: its solves to check (the card's "N to check" badge).
+ */
+fun scanFilterMatches(filter: ScanFilter, f: Footage, job: ScanJob?, hints: Int, checks: Int = 0): Boolean {
+    val state = job?.state
+    val noTimer = state == ScanState.NO_TIMER || (state == null && f.scanState == SCAN_NO_TIMER)
+    return when (filter) {
+        ScanFilter.ANY -> true
+        ScanFilter.NOT_SCANNED -> !f.isSingle && f.lastScanMs == 0L && state?.isActive != true && !noTimer
+        ScanFilter.NO_TIMER -> noTimer
+        ScanFilter.TO_CHECK -> hints > 0 || checks > 0
+    }
+}
+
+/**
+ * (4.0-C) A video of one solve: an old single solve (3.2-F), or any video with exactly one solve. Since 4.0 every video is scanned the
+ * same way, so "single" is what the video holds, not how it was imported. The Sessions tab's switch and the Clips filter use it.
+ */
+fun isOneSolve(f: Footage, stats: FootageStats?): Boolean = f.isSingle || (stats?.solves ?: 0) == 1
 
 enum class FootageSort(val label: String) {
     NEWEST("Newest first"),
@@ -334,16 +431,21 @@ fun sortFootage(list: List<Footage>, sort: FootageSort, stats: Map<Long, Footage
 // ---------------------------------------------------------------------------------------
 
 class GalleryUiState(private val prefs: SharedPreferences) {
-    var tab by mutableStateOf(0)                                  // 0 = Clips, 1 = Footage
+    var tab by mutableStateOf(0)                                  // 0 = Clips, 1 = Sessions (Footage in the code)
     var refresh by mutableStateOf(0)                              // add 1 to load the data again
     var detail by mutableStateOf<GalleryClip?>(null)              // the clip the viewer was opened on (null = viewer closed)
     var detailList by mutableStateOf<List<GalleryClip>>(emptyList())   // the clips the viewer can swipe through, in the order shown
+    var detailAsksStart by mutableStateOf(false)                  // (4.0) the viewer was opened by Watch them (see ClipViewer)
     var skipSeconds by mutableStateOf(prefs.getInt("skip_seconds", 5).coerceIn(1, 60))
     var autoReplay by mutableStateOf(prefs.getBoolean("auto_replay", false))   // clips in the viewer start again when they end
     var swipeHintSeen by mutableStateOf(prefs.getBoolean("swipe_hint_seen", false))
+    // (4.0) "How to film" (FilmingGuide.kt) opens by itself once: on the first launch, and on the first launch after updating
+    var filmingGuideSeen by mutableStateOf(prefs.getBoolean("filming_guide_seen", false))
     var openClip by mutableStateOf<Pair<Long, Double>?>(null)     // (session id, stop time) of a clip to open as soon as the data has loaded
     var selecting by mutableStateOf(false)                        // choosing clips to export (long-press a clip, or a video's Export clips...)
     var selected by mutableStateOf<Set<String>>(emptySet())       // the chosen clips (their listKey)
+    var selectingVideos by mutableStateOf(false)                  // (4.0-E) ticking videos on the Sessions tab (long-press a card)
+    var selectedVideos by mutableStateOf<Set<Long>>(emptySet())   // ...and the ticked ones (footage ids)
     // "you were just here": once the data has loaded, the Gallery scrolls to this video or clip and lights it up briefly
     var flashFootage by mutableStateOf<Long?>(null)               // the video the editor was just closed on (Footage tab)
     var flashClip by mutableStateOf<GalleryClip?>(null)           // the clip the viewer was just closed on (Clips tab)
@@ -353,28 +455,60 @@ class GalleryUiState(private val prefs: SharedPreferences) {
     var footageColumns by mutableStateOf(prefs.getInt("footage_columns", 2).coerceIn(MIN_COLUMNS, MAX_COLUMNS))
     var clipKeys by mutableStateOf(ClipKey.parse(prefs.getString("clip_keys", null)))
     var footageSort by mutableStateOf(FootageSort.from(prefs.getString("footage_sort", null)))
+    var footageKind by mutableStateOf(FootageKind.from(prefs.getString("footage_kind", null)))   // (4.0-C) the Sessions tab's switch
+    var scanFilter by mutableStateOf(ScanFilter.from(prefs.getString("scan_filter", null)))       // (4.0) the Sessions tab's filter
     var exportFilter by mutableStateOf(ExportFilter.from(prefs.getString("export_filter", null)))
     var checkOnly by mutableStateOf(prefs.getBoolean("check_only", false))   // show only clips that need a check
-    // (3.2-B) show only clips with this puzzle / type tag: null = any, "" = only clips that are not tagged
+    var newOnly by mutableStateOf(prefs.getBoolean("new_only", false))       // (4.0-D) show only new clips
+    var seenKeys by mutableStateOf(emptySet<String>())            // (4.0-D) clips seen since the data loaded (the badge goes at once)
+    // (3.2-B) show only clips with this event tag: null = any, "" = only clips that are not tagged. (4.0) The solve type's filter
+    // ("category_filter") went with it: the event holds the type
     var puzzleFilter by mutableStateOf(prefs.getString("puzzle_filter", null))
-    var categoryFilter by mutableStateOf(prefs.getString("category_filter", null))
     // (3.2-E) show only clips shared on this platform: null = any, "" = only clips not shared yet
     var sharedFilter by mutableStateOf(prefs.getString("shared_filter", null))
+    var cubeFilter by mutableStateOf(prefs.getString("cube_filter", null))                 // (4.0-F) null = any cube, "" = not tagged
+    var placeFilter by mutableStateOf(prefs.getString("place_filter", null))               // (4.0-F) null = any place, "" = not tagged
+    var penaltyFilter by mutableStateOf(PenaltyFilter.from(prefs.getString("penalty_filter", null)))   // (4.0-F)
+    // (4.0) only clips faster than this many seconds (null = any time; a clip with no time is left out while it is set)
+    var fasterThan by mutableStateOf(prefs.getString("faster_than", null)?.toDoubleOrNull())
+    var clipGroup by mutableStateOf(ClipGroup.from(prefs.getString("clip_group", null)))     // (4.0) the Clips tab's Group by
+    var footageByMonth by mutableStateOf(prefs.getBoolean("footage_by_month", false))       // (4.0) the Sessions tab grouped by month
+    var folded by mutableStateOf(prefs.getStringSet("folded", null)?.toSet() ?: emptySet())  // (4.0) the folded groups' keys (ListGroup.key)
     var themeMode by mutableStateOf(ThemeMode.from(prefs.getString("theme", null)))  // light, dark or as the phone (the whole app)
+    // (4.0) what a newly imported video's clips start with: Settings -> Clip settings
+    var newScramble by mutableStateOf(prefs.getBoolean("new_scramble", DEFAULT_INCLUDE_SCRAMBLE))
+    var newBefore by mutableStateOf(prefs.getFloat("new_before", NEW_VIDEO_PAD))
+    var newAfter by mutableStateOf(prefs.getFloat("new_after", NEW_VIDEO_PAD))
     // sessions switched off in the Clips tab (everything else is shown, so a new session shows up by itself)
     var hidden by mutableStateOf(
         (prefs.getString("hidden", "") ?: "").split(',').mapNotNull { it.toLongOrNull() }.toSet()
     )
 
-    /** Opens the viewer on [clip]; swiping left and right moves through [list]. */
-    fun openViewer(list: List<GalleryClip>, clip: GalleryClip) {
+    /** Opens the viewer on [clip]; swiping left and right moves through [list]. [asksStart]: from *Watch them* (see ClipViewer). */
+    fun openViewer(list: List<GalleryClip>, clip: GalleryClip, asksStart: Boolean = false) {
         detailList = list
+        detailAsksStart = asksStart
         detail = clip
     }
 
     val filterActive: Boolean get() =
-        hidden.isNotEmpty() || exportFilter != ExportFilter.ALL || checkOnly || puzzleFilter != null || categoryFilter != null ||
-                sharedFilter != null
+        hidden.isNotEmpty() || exportFilter != ExportFilter.ALL || checkOnly || newOnly || puzzleFilter != null ||
+                sharedFilter != null || cubeFilter != null || placeFilter != null || penaltyFilter != PenaltyFilter.ANY || fasterThan != null
+
+    /** Every Clips filter off (the filter line's *Clear all*). */
+    fun clearClipFilters() {
+        hidden = emptySet()
+        exportFilter = ExportFilter.ALL
+        checkOnly = false
+        newOnly = false
+        puzzleFilter = null
+        sharedFilter = null
+        cubeFilter = null
+        placeFilter = null
+        penaltyFilter = PenaltyFilter.ANY
+        fasterThan = null
+        save()
+    }
 
     /** Remember the view, sort and filter choices for the next time the app opens. */
     fun save() {
@@ -385,16 +519,30 @@ class GalleryUiState(private val prefs: SharedPreferences) {
             .putInt("footage_columns", footageColumns)
             .putString("clip_keys", clipKeys.joinToString(",") { it.name })
             .putString("footage_sort", footageSort.name)
+            .putString("footage_kind", footageKind.name)
+            .putString("scan_filter", scanFilter.name)
             .putString("export_filter", exportFilter.name)
             .putBoolean("check_only", checkOnly)
+            .putBoolean("new_only", newOnly)
             .putString("puzzle_filter", puzzleFilter)          // (null removes the key: any tag)
-            .putString("category_filter", categoryFilter)
+            .remove("category_filter")                         // (before 4.0: the solve type's filter)
             .putString("shared_filter", sharedFilter)
+            .putString("cube_filter", cubeFilter)
+            .putBoolean("new_scramble", newScramble)
+            .putFloat("new_before", newBefore)
+            .putFloat("new_after", newAfter)
+            .putString("place_filter", placeFilter)
+            .putString("penalty_filter", penaltyFilter.name)
+            .putString("faster_than", fasterThan?.toString())
+            .putString("clip_group", clipGroup.name)
+            .putBoolean("footage_by_month", footageByMonth)
+            .putStringSet("folded", HashSet(folded))
             .putString("theme", themeMode.name)
             .putString("hidden", hidden.joinToString(","))
             .putInt("skip_seconds", skipSeconds)
             .putBoolean("auto_replay", autoReplay)
             .putBoolean("swipe_hint_seen", swipeHintSeen)
+            .putBoolean("filming_guide_seen", filmingGuideSeen)
             .apply()
     }
 }
@@ -457,6 +605,7 @@ private class DragSelect {
     var last = -1                        // the clip the finger is over now
     var ticking = true                   // true = the drag ticks clips; false = it unticks them (it started on a ticked clip)
     var base: Set<String> = emptySet()   // the ticked clips from before the drag
+    var baseIds: Set<Long> = emptySet()  // (4.0) the same for videos on the Sessions tab
     var finger = Offset.Zero             // where the finger is, in the list's own coordinates
 }
 
@@ -513,6 +662,33 @@ private fun Modifier.dragToSelect(
     )
 }
 
+/** True when [row] is an item that [match]es, or the heading of a group holding one. */
+private fun <T> groupHas(row: GroupRow<T>, match: (T) -> Boolean): Boolean = when (row) {
+    is GroupRow.Heading -> row.group.items.any(match)
+    is GroupRow.Item -> match(row.item)
+}
+
+/** (4.0) Opens the folded group that holds an item that [match]es: the Gallery is about to point at it (after the viewer or the editor). */
+private fun <T> unfoldGroupOf(rows: List<GroupRow<T>>, ui: GalleryUiState, match: (T) -> Boolean) {
+    val h = rows.firstOrNull { it is GroupRow.Heading && it.folded && it.group.items.any(match) } as? GroupRow.Heading ?: return
+    ui.folded = ui.folded - h.group.key
+    ui.save()
+}
+
+/**
+ * The row of the first item that [match]es in the rows [rows] gives, or null. Waits up to about half a second for it, because a group
+ * that was just opened shows its items only at the next frame.
+ */
+private suspend fun <T> awaitRow(rows: () -> List<GroupRow<T>>, match: (T) -> Boolean): Int? {
+    var tries = 0
+    while (true) {
+        val i = rows().indexOfFirst { it is GroupRow.Item && match(it.item) }
+        if (i >= 0) return i
+        if (tries++ >= 30) return null
+        delay(16)
+    }
+}
+
 /**
  * Makes sure item [index] of a grid is fully on screen. If it has to scroll, the item ends up roughly in the middle. Waits (up to about a
  * second) for the grid to be laid out first, because it may only just have appeared.
@@ -566,6 +742,65 @@ private suspend fun revealListItem(state: LazyListState, index: Int) {
 // ---------------------------------------------------------------------------------------
 // small pieces
 // ---------------------------------------------------------------------------------------
+
+/**
+ * (4.0) A group's heading on the Clips or Sessions tab: an arrow, its [title], then [detail]. Tapping it folds or opens the group
+ * ([onClick]); a folded group shows only this line. [select]: while ticking, the group's *Select all* (GroupSelect), at the right.
+ */
+@Composable
+private fun GroupHeading(
+    title: String, detail: String, folded: Boolean, modifier: Modifier = Modifier, select: GroupSelect? = null, onClick: () -> Unit
+) {
+    Row(
+        modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 4.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(if (folded) "\u25B6" else "\u25BC", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+        Spacer(Modifier.width(8.dp))
+        Text(
+            title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold,
+            maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false)
+        )
+        Text(
+            " \u00B7 $detail", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1
+        )
+        if (select != null) {
+            Spacer(Modifier.weight(1f))
+            TextButton(
+                onClick = select.onClick, enabled = select.enabled,
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                modifier = Modifier.height(28.dp)
+            ) { Text(if (select.allOn) "Unselect" else "Select all", style = MaterialTheme.typography.labelMedium, maxLines = 1) }
+        }
+    }
+}
+
+/**
+ * (4.0, owner 2026-11-30) A group heading's *Select all* while ticking: it ticks every item of the group that can be ticked, also in a
+ * folded group (its heading says how many). [allOn]: they all are, and it says *Unselect*. [enabled] false when none can be ticked.
+ */
+private class GroupSelect(val allOn: Boolean, val enabled: Boolean, val onClick: () -> Unit)
+
+/** (4.0) The heading of a group of clips: "3x3 · 42 clips · best 8.91". */
+@Composable
+private fun ClipGroupHeading(row: GroupRow.Heading<GalleryClip>, modifier: Modifier = Modifier, select: GroupSelect? = null, onClick: () -> Unit) {
+    val items = row.group.items
+    val best = items.filter { it.seconds != null }.minByOrNull { it.seconds ?: Double.MAX_VALUE }
+    val detail = clipsText(items.size, "clip") + if (best != null) " \u00B7 best ${best.shownTime}" else ""
+    GroupHeading(row.group.title, detail, row.folded, modifier, select, onClick)
+}
+
+/** (4.0) The heading of a month on the Sessions tab: "November 2026 · 14 sessions". */
+@Composable
+private fun VideoGroupHeading(row: GroupRow.Heading<Footage>, modifier: Modifier = Modifier, select: GroupSelect? = null, onClick: () -> Unit) {
+    val n = row.group.items.size
+    GroupHeading(row.group.title, if (n == 1) "1 session" else "$n sessions", row.folded, modifier, select, onClick)
+}
 
 @Composable
 private fun Badge(text: String, background: Color, textColor: Color = Color.White, modifier: Modifier = Modifier) {
@@ -669,7 +904,7 @@ private fun exportFromSession(context: Context, f: Footage, indices: Set<Int>, o
     val cuts = SessionStore.loadCuts(context, f.id)
     val clips = clipsFor(f, cuts).filter { it.cutIndex in indices }
     // (3.2-B) each file is named with its clip's tag: its own, else the video's
-    val tagOf = { c: Clip -> cuts.getOrNull(c.cutIndex)?.let { tagLabel(resolveTag(it.puzzle, f.puzzle), resolveTag(it.category, f.category)) } ?: "" }
+    val tagOf = { c: Clip -> cuts.getOrNull(c.cutIndex)?.let { resolveTag(it.puzzle, f.puzzle) } ?: "" }
     val result = ClipExporter.export(context, Uri.parse(f.uri), clips, f.title, tagOf) { i, _ -> onClip(i) }
     val now = System.currentTimeMillis()
     val records = result.files.mapNotNull { ef ->
@@ -729,7 +964,7 @@ private fun Modifier.flashRow(level: Float, blue: Color): Modifier =
 @Composable
 private fun ClipCell(
     clip: GalleryClip, openable: Map<Long, Boolean>, columns: Int, selecting: Boolean, selected: Boolean, modifier: Modifier = Modifier,
-    highlight: Float = 0f, onPreview: () -> Unit, onClick: () -> Unit
+    highlight: Float = 0f, isNew: Boolean = false, onPreview: () -> Unit, onClick: () -> Unit
 ) {
     val canPick = selectable(clip, openable)
     Box(
@@ -752,6 +987,7 @@ private fun ClipCell(
                 } else if (clip.exportOnly) Badge("Export only", GREEN)
                 else if (clip.exported != null) Badge("Exported", GREEN)
                 if (clip.needsCheck) Badge("Check", AMBER, Color.Black)
+                if (isNew) Badge("New", NEW_BLUE)
                 if (!clip.cut.included) Badge("Left over", GREY)
                 // (3.2-F) only a single solve shows without its video and without a file
                 if (!clip.exportOnly && clip.exported == null && openable[clip.footage.id] != true) {
@@ -764,7 +1000,7 @@ private fun ClipCell(
             // very small cells: just a green corner mark for "exported"
             Box(Modifier.align(Alignment.TopStart).padding(3.dp).size(10.dp).background(GREEN, RoundedCornerShape(5.dp)))
         }
-        // the puzzle's logo in the top-right corner (not on the smallest cells)
+        // the event's logo in the top-right corner (not on the smallest cells)
         if (columns <= 4) PuzzleBadge(clip.puzzle, if (columns >= 4) 20.dp else 24.dp, Modifier.align(Alignment.TopEnd).padding(6.dp))
         if (columns <= 4) {
             Column(Modifier.align(Alignment.BottomStart).fillMaxWidth()) {
@@ -788,7 +1024,7 @@ private fun ClipCell(
                             clip.footage.title, style = MaterialTheme.typography.labelSmall, color = Color(0xFFDDDDDD),
                             maxLines = 1, overflow = TextOverflow.Ellipsis
                         )
-                        // (3.2-B) the puzzle tag, then where it was shared, on one line
+                        // (3.2-B) the event tag, then where it was shared, on one line
                         val extra = listOf(clip.tagText, clip.sharedList.joinToString(", ")).filter { it.isNotEmpty() }
                         if (extra.isNotEmpty()) {
                             Text(
@@ -820,7 +1056,7 @@ private fun ClipCell(
 @Composable
 private fun ClipRow(
     clip: GalleryClip, openable: Map<Long, Boolean>, selecting: Boolean, selected: Boolean,
-    highlight: Float = 0f, onPreview: () -> Unit, onClick: () -> Unit
+    highlight: Float = 0f, isNew: Boolean = false, onPreview: () -> Unit, onClick: () -> Unit
 ) {
     val canPick = selectable(clip, openable)
     Row(
@@ -846,10 +1082,10 @@ private fun ClipRow(
         Column(Modifier.weight(1f)) {
             Text(clip.title, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
             Text(
-                formatDate(dateOf(clip.footage)) +
+                (if (isNew) "New  |  " else "") + formatDate(dateOf(clip.footage)) +
                         (if (clip.index >= 0) "  |  " + clip.placeText else "") +
                         (if (clip.tagText.isNotEmpty()) "  |  " + clip.tagText else "") +
-                        (if (clip.solveDeleted) "  |  exported, solve deleted" else if (clip.exportOnly) "  |  export only (raw footage gone)" else if (clip.exported != null) "  |  exported" else "  |  not exported") +
+                        (if (clip.solveDeleted) "  |  exported, solve deleted" else if (clip.exportOnly) "  |  export only (raw video gone)" else if (clip.exported != null) "  |  exported" else "  |  not exported") +
                         (if (!clip.cut.included) "  |  left over" else "") +
                         (if (clip.needsCheck) "  |  check" else "") +
                         (if (clip.sharedList.isNotEmpty()) "  |  " + clip.sharedList.joinToString(", ") else ""),
@@ -873,17 +1109,38 @@ private fun ClipRow(
 
 private fun footageThumbKey(f: Footage): String = "f_${f.id}"
 
+/**
+ * (4.0-C) What a video's card says about its scan in the background, and whether that needs the user (amber), or null: "Waiting to
+ * scan", "Finding solves 40%", "Timer not found", "Choose the timer". The queue's job wins over the saved mark, which may be older.
+ */
+@Composable
+private fun scanBadgeText(f: Footage): Pair<String, Boolean>? {
+    val job = AnalysisQueue.jobOf(f.id)
+    val state = job?.state
+    return when {
+        state == ScanState.WAITING -> Pair("Waiting to scan", false)
+        state == ScanState.SCANNING -> Pair("Finding solves ${(job.done * 100).toInt()}%", false)
+        // (4.0-H) once solves were added by hand, "not found" is no longer news
+        (state == ScanState.NO_TIMER || (state == null && f.scanState == SCAN_NO_TIMER)) && f.cutCount == 0 -> Pair("Timer not found", true)
+        state == ScanState.ASKS || (state == null && f.scanState == SCAN_ASKS) -> Pair("Choose the timer", true)
+        else -> null
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun FootageCell(
     f: Footage, stats: FootageStats?, openable: Boolean, hidden: Boolean, columns: Int, modifier: Modifier = Modifier,
-    highlight: Float = 0f, onMenu: () -> Unit, onClick: () -> Unit
+    highlight: Float = 0f, selecting: Boolean = false, selected: Boolean = false, onLongClick: (() -> Unit)? = null,
+    hintCount: Int = 0, onHints: () -> Unit = { }, onMenu: () -> Unit, onClick: () -> Unit
 ) {
     Box(
         modifier
             .fillMaxWidth()
             .aspectRatio(THUMB_ASPECT)
             .clip(RoundedCornerShape(10.dp))
-            .clickable(onClick = onClick)
+            .then(if (selecting && selected) Modifier.border(3.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(10.dp)) else Modifier)
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
     ) {
         Thumb(footageThumbKey(f), if (openable) Uri.parse(f.uri) else null, f.durationMs / 10, Modifier.fillMaxSize())
         if (hidden) Box(Modifier.fillMaxSize().background(Color(0x66000000)))
@@ -892,14 +1149,19 @@ private fun FootageCell(
             horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             Badge("${stats?.solves ?: 0} " + (if (openable) "solves" else "exported"), Color(0xCC000000))
-            // the video's puzzle logo, under the count (not on the smallest cells)
+            // the video's event logo, under the count (not on the smallest cells)
             if (columns <= 4) PuzzleBadge(f.puzzle, if (columns >= 4) 20.dp else 24.dp)
         }
         if (columns <= 4) {
             Column(Modifier.align(Alignment.TopStart).padding(6.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                if (selecting) SelectMark(selected, 24.dp)
                 if (f.trashedMs > 0) Badge("In trash", RED) else if (!openable) Badge("Video deleted", RED)
                 if ((stats?.check ?: 0) > 0) Badge("${stats?.check} to check", AMBER, Color.Black)
-                if (f.lastScanMs == 0L && f.cutCount == 0) Badge("Not scanned", GREY)
+                val scan = scanBadgeText(f)
+                if (scan != null) Badge(scan.first, if (scan.second) AMBER else GREY, if (scan.second) Color.Black else Color.White)
+                else if (f.lastScanMs == 0L && f.cutCount == 0) Badge("Not scanned", GREY)
+                // (4.0-G) where a solve may be missing: tap it to see them
+                if (hintCount > 0) Badge(placesToCheckText(hintCount), AMBER, Color.Black, Modifier.clickable(onClick = onHints))
                 if (hidden) Badge("Not shown in Clips", GREY)
             }
             Column(
@@ -913,29 +1175,40 @@ private fun FootageCell(
                 if (columns <= 3) {
                     Text(
                         formatDate(dateOf(f)) + "  |  " + formatTime(f.durationMs) +
-                                tagLabel(f.puzzle, f.category).let { if (it.isEmpty()) "" else "  |  $it" },
+                                f.puzzle.let { if (it.isEmpty()) "" else "  |  $it" },
                         style = MaterialTheme.typography.labelSmall, color = Color(0xFFDDDDDD), maxLines = 1, overflow = TextOverflow.Ellipsis
                     )
                 }
             }
+        }
+        // (4.0) this video's own scan, as a thin bar along the top of its picture (the Gallery's bar shows the whole batch)
+        val job = AnalysisQueue.jobOf(f.id)
+        if (job?.state == ScanState.SCANNING) {
+            LinearProgressIndicator(progress = { job.done }, modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth().height(4.dp))
         }
         FlashOverlay(highlight)
         MoreButton(if (columns >= 5) 22.dp else 30.dp, Modifier.align(Alignment.BottomEnd).padding(4.dp), onMenu)
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun FootageRow(
-    f: Footage, stats: FootageStats?, openable: Boolean, hidden: Boolean, highlight: Float = 0f, onMenu: () -> Unit, onClick: () -> Unit
+    f: Footage, stats: FootageStats?, openable: Boolean, hidden: Boolean, highlight: Float = 0f,
+    selecting: Boolean = false, selected: Boolean = false, onLongClick: (() -> Unit)? = null,
+    hintCount: Int = 0, onHints: () -> Unit = { }, onMenu: () -> Unit, onClick: () -> Unit
 ) {
     Row(
         Modifier
             .fillMaxWidth()
             .flashRow(highlight, MaterialTheme.colorScheme.primary)
-            .clickable(onClick = onClick)
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
             .padding(vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
+        if (selecting) {
+            Box(Modifier.width(34.dp), contentAlignment = Alignment.Center) { SelectMark(selected, 24.dp) }
+        }
         Box {
             Thumb(
                 footageThumbKey(f), if (openable) Uri.parse(f.uri) else null, f.durationMs / 10,
@@ -948,17 +1221,44 @@ private fun FootageRow(
             Text(f.title, style = MaterialTheme.typography.bodyLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
             Text(
                 formatDate(dateOf(f)) + "  |  " + formatTime(f.durationMs) + "  |  ${stats?.solves ?: 0} " + (if (openable) "solves" else "exported") +
-                        tagLabel(f.puzzle, f.category).let { if (it.isEmpty()) "" else "  |  $it" } +
+                        f.puzzle.let { if (it.isEmpty()) "" else "  |  $it" } +
                         (if (stats?.best != null) "  |  best ${stats.bestText}" else "") +
                         (if ((stats?.check ?: 0) > 0) "  |  ${stats?.check} to check" else "") +
                         (if (f.trashedMs > 0) "  |  in trash" else if (!openable) "  |  video deleted" else "") +
+                        (scanBadgeText(f)?.let { "  |  " + it.first.lowercase() } ?: "") +
                         (if (hidden) "  |  not shown in Clips" else ""),
                 style = MaterialTheme.typography.bodySmall,
                 maxLines = 2
             )
+            // (4.0) this video's own scan
+            val job = AnalysisQueue.jobOf(f.id)
+            if (job?.state == ScanState.SCANNING) {
+                LinearProgressIndicator(progress = { job.done }, modifier = Modifier.fillMaxWidth().padding(top = 4.dp).height(3.dp))
+            }
         }
+        if (hintCount > 0) TextButton(onClick = onHints) { Text(placesToCheckText(hintCount), color = AppColors.check, style = MaterialTheme.typography.labelMedium) }
         Spacer(Modifier.width(6.dp))
         MoreButton(30.dp, onClick = onMenu)
+    }
+}
+
+/**
+ * (4.0) A red outlined button with the bin: the first step of a delete (its warning comes next). When it can't delete ([active] false)
+ * it is grey but still answers a tap, so [onClick] can say why, like the viewer's *Delete file*.
+ */
+@Composable
+private fun DeleteOutlinedButton(label: String, active: Boolean, modifier: Modifier = Modifier, bin: Boolean = true, onClick: () -> Unit) {
+    val color = if (active) AppColors.danger else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+    OutlinedButton(
+        onClick = onClick, modifier = modifier,
+        border = androidx.compose.foundation.BorderStroke(1.dp, color),
+        colors = ButtonDefaults.outlinedButtonColors(contentColor = color)
+    ) {
+        if (bin) {
+            TrashIcon(color, 18.dp)
+            Spacer(Modifier.width(6.dp))
+        }
+        Text(label, maxLines = 1)
     }
 }
 
@@ -982,13 +1282,36 @@ private fun MoreButton(size: Dp, modifier: Modifier = Modifier, onClick: () -> U
 
 /** A button that opens a menu of sort choices (used for the Footage tab). */
 @Composable
-private fun <T> SortMenu(current: String, options: List<Pair<T, String>>, onPick: (T) -> Unit) {
+private fun <T> SortMenu(
+    current: String, options: List<Pair<T, String>>, padding: PaddingValues = ButtonDefaults.ContentPadding,
+    toggle: String? = null, toggleOn: Boolean = false, onToggle: () -> Unit = {}, onPick: (T) -> Unit
+) {
     var open by remember { mutableStateOf(false) }
     Box {
-        OutlinedButton(onClick = { open = true }) { Text("Sort  \u25BE") }
+        OutlinedButton(onClick = { open = true }, contentPadding = padding) { Text("Sort  \u25BE") }
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
             for ((value, label) in options) {
                 DropdownMenuItem(text = { Text(if (label == current) "\u2713 $label" else label) }, onClick = { open = false; onPick(value) })
+            }
+            // (4.0) a switch below the choices: the Sessions tab's "Group by month"
+            if (toggle != null) {
+                HorizontalDivider()
+                DropdownMenuItem(text = { Text(if (toggleOn) "\u2713 $toggle" else toggle) }, onClick = { open = false; onToggle() })
+            }
+        }
+    }
+}
+
+/** (4.0) The sort window's first line: "Group by" with None, Session, Event or Time. */
+@Composable
+private fun GroupPicker(current: ClipGroup, onPick: (ClipGroup) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text("Group by", Modifier.width(72.dp), style = MaterialTheme.typography.bodyMedium)
+        Box {
+            OutlinedButton(onClick = { open = true }) { Text(current.label + "  \u25BE", maxLines = 1) }
+            DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+                for (g in ClipGroup.entries) DropdownMenuItem(text = { Text(g.label) }, onClick = { open = false; onPick(g) })
             }
         }
     }
@@ -1014,6 +1337,36 @@ private fun LevelPicker(title: String, current: ClipKey?, allowNone: Boolean, en
     }
 }
 
+/**
+ * (4.0) The Filter window's time line: "Faster than [10] s". Empty = any time. [current] is the saved number; a typed one that isn't a
+ * number above 0 is ignored (the filter stays as it was).
+ */
+@Composable
+private fun FasterThanField(current: Double?, onChange: (Double?) -> Unit) {
+    var text by remember { mutableStateOf(current?.let { formatSeconds(it) } ?: "") }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text("Faster than", style = MaterialTheme.typography.labelLarge)
+        Spacer(Modifier.width(8.dp))
+        OutlinedTextField(
+            value = text,
+            onValueChange = { t ->
+                text = t.filter { it.isDigit() || it == '.' || it == ',' }.take(6)
+                val v = text.replace(',', '.').toDoubleOrNull()
+                if (text.isEmpty()) onChange(null) else if (v != null && v > 0) onChange(v)
+            },
+            singleLine = true,
+            placeholder = { Text("any") },
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+            modifier = Modifier.width(96.dp)
+        )
+        Spacer(Modifier.width(8.dp))
+        Text("s", style = MaterialTheme.typography.bodyMedium)
+    }
+}
+
+/** "10" for 10.0, "9.5" for 9.5: the time filter's number as typed. */
+private fun formatSeconds(v: Double): String = if (v == Math.floor(v)) v.toLong().toString() else v.toString()
+
 /** How tall a filter chip's touch area is: smaller than Material's 48 dp so every filter fits on one screen (the chip is 32 dp). */
 private val FILTER_CHIP_TOUCH = 40.dp
 
@@ -1032,7 +1385,7 @@ private fun <T> FilterChips(label: String, options: List<Pair<T, String>>, curre
 }
 
 /**
- * (3.2-B) One tag part of the Filter window (Puzzle or Type): Any, each tag some clip has ([values], the clips' resolved tags, ordered
+ * (3.2-B) One tag part of the Filter window (Event, Cube, Place): Any, each tag some clip has ([values], the clips' resolved tags, ordered
  * by [known]), and Not tagged when some clip has none. [current]: null = any, "" = not tagged. A chosen tag no clip has any more
  * still shows, so it can be switched off.
  */
@@ -1073,6 +1426,8 @@ private fun ActiveFilterChip(label: String, onClear: () -> Unit) {
 /** The About window (author credit and licence notice; the licence needs this to stay in the app, see NOTICE.md). */
 @Composable
 fun AboutDialog(onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    var noApp by remember { mutableStateOf(false) }      // (4.0) no app on the phone opens the Discord link
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {
@@ -1084,7 +1439,15 @@ fun AboutDialog(onDismiss: () -> Unit) {
                     modifier = Modifier.size(32.dp)
                 )
                 Spacer(Modifier.width(10.dp))
-                Text("CubeCut")
+                Column {
+                    Text("CubeCut")
+                    // (4.0, owner 2026-12-03) the version and the commit it was built from, to say in a bug report (the Discord)
+                    Text(
+                        "Version ${BuildConfig.VERSION_NAME} · ${BuildConfig.COMMIT}" + if (BuildConfig.DEBUG) " · test build" else "",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
         },
         text = {
@@ -1098,6 +1461,17 @@ fun AboutDialog(onDismiss: () -> Unit) {
                 Text("Created by $AUTHOR_NAME", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.height(2.dp))
                 Text(AUTHOR_FIND_ME, style = MaterialTheme.typography.titleMedium)
+                // (4.0, owner 2026-12-03) help, ideas and bug reports: the CubeCut Discord (ADR-0021)
+                Spacer(Modifier.height(10.dp))
+                OutlinedButton(onClick = { noApp = !openLink(context, DISCORD_URL) }, modifier = Modifier.fillMaxWidth()) {
+                    Text("Join the Discord ›")
+                }
+                Text(
+                    if (noApp) "No app here opens it. Type ${DISCORD_URL.removePrefix("https://")} into a browser."
+                    else "Help, ideas and bug reports.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
                 Spacer(Modifier.height(12.dp))
                 Text(
                     "Cuts a session video into one clip per solve by reading the timer. " +
@@ -1123,11 +1497,15 @@ fun AboutDialog(onDismiss: () -> Unit) {
     )
 }
 
-/** The author credit: one small line, tap it to open the About window. */
+/**
+ * The author credit: one small line, tap it to open the About window. (4.0, owner 2026-12-03) It also says *Join the Discord ›* (the
+ * About window has the button); the arrow says it can be tapped, in its own colours (owner: no outline around it either).
+ */
 @Composable
 fun AuthorCreditLine(onClick: () -> Unit) {
+    // (owner, 2026-12-03) the same size and room as the line before it had the Discord in it
     Text(
-        "CubeCut by $AUTHOR_NAME",
+        "CubeCut by $AUTHOR_NAME  ·  Join the Discord ›",
         style = MaterialTheme.typography.labelSmall,
         color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
         textAlign = TextAlign.Center,
@@ -1138,10 +1516,36 @@ fun AuthorCreditLine(onClick: () -> Unit) {
     )
 }
 
+/**
+ * The viewer's player view, made once per playing page. Media3 marks two of its settings as API that may still change
+ * (`@UnstableApi`): they are opted into here only (lint's UnsafeOptInUsageError otherwise), and a Media3 update may need a look here.
+ */
+@androidx.annotation.OptIn(markerClass = [UnstableApi::class])
+private fun viewerPlayerView(ctx: Context, player: Player): PlayerView {
+    val pv = LayoutInflater.from(ctx).inflate(R.layout.video_player_view, null) as PlayerView
+    pv.useController = false          // the controls are drawn by CubeCut (PlayerOverlay), not by the player
+    pv.setShutterBackgroundColor(android.graphics.Color.TRANSPARENT)    // no black cover while the player starts
+    pv.setKeepContentOnPlayerReset(true)
+    pv.player = player
+    return pv
+}
+
+/**
+ * (4.0) Opens [url] in the app that handles it (Discord, a browser): CubeCut hands it over and goes online for nothing itself, so it
+ * needs no INTERNET permission (ADR-0021). False when no app on the phone can open it.
+ */
+fun openLink(context: Context, url: String): Boolean = try {
+    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+    true
+} catch (e: ActivityNotFoundException) {
+    false
+}
+
 // ---------------------------------------------------------------------------------------
 // the Gallery screen
 // ---------------------------------------------------------------------------------------
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun GalleryScreen(ui: GalleryUiState, onOpenEditor: (EditorRequest) -> Unit) {
     val context = LocalContext.current
@@ -1152,6 +1556,7 @@ fun GalleryScreen(ui: GalleryUiState, onOpenEditor: (EditorRequest) -> Unit) {
     var showAbout by remember { mutableStateOf(false) }
     var showSort by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
+    var showGuide by remember { mutableStateOf(false) }          // (4.0) "How to film", from the i next to Import video
     var showMore by remember { mutableStateOf(false) }
     var showTrash by remember { mutableStateOf(false) }                  // the "Recently deleted" window
     var showBackup by remember { mutableStateOf(false) }                 // (3.2-G) the "Backup and restore" window
@@ -1166,8 +1571,11 @@ fun GalleryScreen(ui: GalleryUiState, onOpenEditor: (EditorRequest) -> Unit) {
     var relinkFor by remember { mutableStateOf<Footage?>(null) }        // the session whose video is being picked again
     var askExport by remember { mutableStateOf(false) }                 // the "Export N clips?" window
     var askDelete by remember { mutableStateOf(false) }                 // (3.1-E) the "Delete N exported files?" window
-    var tagSelection by remember { mutableStateOf(false) }              // (3.2-B) the "Set puzzle" window for the chosen clips
-    var tagFootage by remember { mutableStateOf<Footage?>(null) }       // (3.2-B) the video whose "Puzzle for this video" window is open
+    var askDeleteVideos by remember { mutableStateOf<List<Footage>?>(null) }   // (4.0-E) "Delete N videos?" for the ticked sessions
+    var forgettingMany by remember { mutableStateOf<List<Footage>?>(null) }    // (4.0-E) "Forget N sessions?" for the ticked sessions
+    var tagSelection by remember { mutableStateOf(false) }              // (3.2-B) the "Set tags" window for the chosen clips
+    var tagVideos by remember { mutableStateOf<List<Footage>?>(null) }  // (3.2-B, 4.0-F) the videos whose "Tags" window is open
+    var tagVideosAtImport by remember { mutableStateOf(false) }         // (4.0-F) ...opened by the import of one video: Skip, not Cancel
     var batchDone by remember { mutableStateOf(-1) }                    // clips exported so far in a batch export (-1 = not exporting)
     var batchTotal by remember { mutableStateOf(0) }
     // ---- "you were just here": the video or clip you came back from lights up for a moment ----
@@ -1177,6 +1585,9 @@ fun GalleryScreen(ui: GalleryUiState, onOpenEditor: (EditorRequest) -> Unit) {
     var flashLevel by remember { mutableStateOf(0f) }                   // how strongly (0 = not at all, 1 = fully)
     // ---- hold and drag to tick several clips (see dragToSelect) ----
     val drag = remember { DragSelect() }
+    val videoDrag = remember { DragSelect() }                           // (4.0) the same on the Sessions tab
+    var videoDragging by remember { mutableStateOf(false) }
+    var videoAutoScroll by remember { mutableStateOf(0f) }
     var dragging by remember { mutableStateOf(false) }                  // a drag is ticking clips: the list doesn't scroll by finger
     var autoScroll by remember { mutableStateOf(0f) }                   // the list scrolls by itself while the finger is near an edge
     val haptics = LocalHapticFeedback.current
@@ -1191,6 +1602,25 @@ fun GalleryScreen(ui: GalleryUiState, onOpenEditor: (EditorRequest) -> Unit) {
         ui.selecting = false
         ui.selected = emptySet()
     }
+    // (4.0-E) ticking videos on the Sessions tab. A video in the scan queue can't be ticked: nothing may delete or forget it meanwhile.
+    fun exitVideoSelection() {
+        ui.selectingVideos = false
+        ui.selectedVideos = emptySet()
+    }
+    fun toggleVideo(f: Footage) {
+        if (AnalysisQueue.isBusy(f.id)) {
+            message = "\"${f.title}\" is being scanned. Wait, or cancel it in the progress list."
+            return
+        }
+        ui.selectedVideos = if (f.id in ui.selectedVideos) ui.selectedVideos - f.id else ui.selectedVideos + f.id
+        if (ui.selectedVideos.isEmpty()) ui.selectingVideos = false
+    }
+    fun startVideoSelection(f: Footage) {
+        if (ui.selecting) return
+        ui.selectingVideos = true
+        ui.selectedVideos = emptySet()
+        toggleVideo(f)
+    }
     fun toggleSelect(clip: GalleryClip, openable: Map<Long, Boolean>) {
         if (!selectable(clip, openable)) {
             message = notSelectableReason(clip, openable)
@@ -1204,7 +1634,6 @@ fun GalleryScreen(ui: GalleryUiState, onOpenEditor: (EditorRequest) -> Unit) {
         ui.hidden = loaded.footage.map { it.id }.filter { it != id }.toSet()
         ui.exportFilter = ExportFilter.ALL
         ui.puzzleFilter = null              // (3.2-B) every clip of the video shows, so nothing ticked is hidden
-        ui.categoryFilter = null
         ui.sharedFilter = null
         ui.save()
         ui.selected = loaded.clips.filter { it.footage.id == id && it.exported == null && exportable(it, loaded.openable) }.map { it.listKey }.toSet()
@@ -1269,6 +1698,51 @@ fun GalleryScreen(ui: GalleryUiState, onOpenEditor: (EditorRequest) -> Unit) {
         }
     }
     /**
+     * (4.0) Applies a *Clip settings* choice. Whole videos take it as their video setting (no `edited`, every clip follows again);
+     * clips of partly ticked videos are changed one by one (`edited`), their extra time as their own when it differs from the video's.
+     * Exported files don't change: the window said so.
+     */
+    fun applyClipSettings(ask: ClipSettingsAsk, choice: ClipSettingsChoice) {
+        scope.launch {
+            withContext(Dispatchers.IO) {
+                for (f in ask.wholeVideos) {
+                    try { SessionStore.applyVideoClipSettings(context, f.id, choice.scramble, choice.before, choice.after) } catch (e: Exception) { }
+                }
+                for (c in ask.clips) {
+                    try {
+                        if (choice.scramble != null && c.cut.includeScramble != choice.scramble) {
+                            SessionStore.updateCutScramble(context, c.footage.id, c.cut.stopSec, choice.scramble)
+                        }
+                        if (choice.before != null && choice.after != null) {
+                            val same = Math.abs(choice.before - c.footage.beforePad) < 0.01 && Math.abs(choice.after - c.footage.afterPad) < 0.01
+                            SessionStore.updateCutPads(context, c.footage.id, c.cut.stopSec, if (same) null else choice.before, if (same) null else choice.after)
+                        }
+                    } catch (e: Exception) { }
+                }
+            }
+            val n = ask.clips.size + ask.wholeVideos.sumOf { f -> data?.clipsOf(f.id)?.count { it.index >= 0 } ?: 0 }
+            message = "Clip settings changed for ${clipsText(n, "clip")}."
+            if (ui.selecting) exitSelection()
+            if (ui.selectingVideos) exitVideoSelection()
+            ui.refresh++
+        }
+    }
+
+    /** (4.0) The ticked clips as a *Clip settings* request: videos with every clip ticked count as whole videos. */
+    fun clipSettingsOfTicked(loaded: GalleryData): ClipSettingsAsk {
+        val chosen = loaded.clips.filter { it.listKey in ui.selected && it.index >= 0 && !it.footage.isSingle }
+        val whole = chosen.groupBy { it.footage.id }.filter { (id, group) ->
+            val keys = group.map { it.listKey }.toSet()
+            loaded.clips.filter { it.footage.id == id && it.index >= 0 }.all { it.listKey in keys }
+        }.keys
+        return ClipSettingsAsk(
+            "Clip settings for ${clipsText(chosen.size, "clip")}",
+            chosen.map { it.footage }.distinctBy { it.id }.filter { it.id in whole },
+            chosen.filter { it.footage.id !in whole }
+        )
+    }
+
+    /**
      * (3.2-B) Tags the chosen clips ([chosen]: only clips that still have a cut). Like the scramble switch: a video whose clips are all
      * ticked takes the tag as a video setting, so its clips follow it again and are not marked `edited` (only those that had their
      * own tag are rewritten). A video only partly ticked is tagged clip by clip, and those clips are `edited`, so a re-scan keeps them.
@@ -1282,25 +1756,38 @@ fun GalleryScreen(ui: GalleryUiState, onOpenEditor: (EditorRequest) -> Unit) {
             withContext(Dispatchers.IO) {
                 for (f in chosen.map { it.footage }.distinctBy { it.id }.filter { it.id in wholeVideos }) {
                     try {
-                        SessionStore.updateFootageTags(context, f.id, videoTagFor(f.puzzle, choice.puzzle), videoTagFor(f.category, choice.category))
+                        SessionStore.updateFootageTags(context, f.id, videoTagFor(f.puzzle, choice.puzzle))
+                        if (choice.cube != null) SessionStore.updateFootageCubePlace(context, f.id, videoTagFor(f.cube, choice.cube), null)
                     } catch (e: Exception) { }
                 }
                 for (c in chosen) {
                     val whole = c.footage.id in wholeVideos
                     val p = if (whole) resetOwnTag(c.cut.puzzle, choice.puzzle) else normalizeClipTag(applyTagChoice(c.cut.puzzle, choice.puzzle), c.footage.puzzle)
-                    val k = if (whole) resetOwnTag(c.cut.category, choice.category) else normalizeClipTag(applyTagChoice(c.cut.category, choice.category), c.footage.category)
-                    if (p == c.cut.puzzle && k == c.cut.category) continue
-                    try { SessionStore.updateCutTags(context, c.footage.id, c.cut.stopSec, p, k) } catch (e: Exception) { }
+                    // (4.0-F) the cube, the same way
+                    val q = if (whole) resetOwnTag(c.cut.cube, choice.cube) else normalizeClipTag(applyTagChoice(c.cut.cube, choice.cube), c.footage.cube)
+                    if (q != c.cut.cube) try { SessionStore.updateCutCube(context, c.footage.id, c.cut.stopSec, q) } catch (e: Exception) { }
+                    if (p == c.cut.puzzle) continue
+                    try { SessionStore.updateCutTags(context, c.footage.id, c.cut.stopSec, p) } catch (e: Exception) { }
                 }
             }
             ui.refresh++                    // reload, so every clip shows its new tag
         }
     }
     BackHandler(enabled = ui.selecting) { exitSelection() }
+    BackHandler(enabled = ui.selectingVideos) { exitVideoSelection() }
+    LaunchedEffect(ui.tab) { if (ui.tab != 1 && ui.selectingVideos) exitVideoSelection() }     // (a swipe to the Clips tab ends it)
 
-    /** Tapping a video on the Footage tab opens it in the editor; a video that can't be opened shows its options instead (Reconnect). */
+    /**
+     * Tapping a video on the Sessions tab opens it in the editor; a video that can't be opened shows its options instead (Reconnect).
+     * (4.0-C) An old single solve never opens in the editor: it opens in the viewer, in the Clips tab.
+     */
     fun openFootage(f: Footage, canOpen: Boolean) {
-        if (canOpen) onOpenEditor(EditorRequest(Uri.parse(f.uri), null)) else footageMenu = f
+        val one = if (f.isSingle) data?.clipsOf(f.id)?.firstOrNull() else null
+        if (one != null) {
+            ui.tab = 0
+            ui.openClip = f.id to one.cut.stopSec
+            ui.refresh++
+        } else if (canOpen) onOpenEditor(EditorRequest(Uri.parse(f.uri), null)) else footageMenu = f
     }
 
     // Android can't tell CubeCut when a video is deleted or restored while the app is open, so everything is checked again each time you
@@ -1315,6 +1802,16 @@ fun GalleryScreen(ui: GalleryUiState, onOpenEditor: (EditorRequest) -> Unit) {
         }
         activity?.lifecycle?.addObserver(observer)
         onDispose { activity?.lifecycle?.removeObserver(observer) }
+    }
+
+    // (4.0-B) a scan in the background saved new solves: show them (the first value is the one the Gallery opened with)
+    val scansEnded = AnalysisQueue.finished
+    var scansSeen by remember { mutableStateOf(scansEnded) }
+    LaunchedEffect(scansEnded) {
+        if (scansEnded != scansSeen) {
+            scansSeen = scansEnded
+            ui.refresh++
+        }
     }
 
     // the two tabs are pages you can swipe between (tapping a tab moves the pager, swiping the pager moves the tab)
@@ -1334,13 +1831,20 @@ fun GalleryScreen(ui: GalleryUiState, onOpenEditor: (EditorRequest) -> Unit) {
     val clipsListState = rememberLazyListState()
     val footageGridState = rememberLazyGridState()
     val footageListState = rememberLazyListState()
-    LaunchedEffect(ui.clipKeys, ui.hidden, ui.exportFilter, ui.checkOnly, ui.puzzleFilter, ui.categoryFilter, ui.sharedFilter) {
-        clipsGridState.scrollToItem(0)
-        clipsListState.scrollToItem(0)
+    // (4.0-N, owner 2026-12-01) Not when the Gallery first appears: its lists start at the top anyway, and a scroll waits for its grid or
+    // list to be drawn once, so that first jump to the top came after the scroll to the video you came back from (the grid stayed at the
+    // top). The list was spared only because the grid's scroll, asked first, never ended while the list was shown; so each on its own.
+    val clipsOrderSeen = remember { booleanArrayOf(false) }
+    LaunchedEffect(ui.clipKeys, ui.hidden, ui.exportFilter, ui.checkOnly, ui.newOnly, ui.puzzleFilter, ui.sharedFilter, ui.cubeFilter, ui.placeFilter, ui.penaltyFilter, ui.fasterThan, ui.clipGroup) {
+        if (!clipsOrderSeen[0]) { clipsOrderSeen[0] = true; return@LaunchedEffect }
+        launch { clipsGridState.scrollToItem(0) }
+        launch { clipsListState.scrollToItem(0) }
     }
-    LaunchedEffect(ui.footageSort) {
-        footageGridState.scrollToItem(0)
-        footageListState.scrollToItem(0)
+    val footageOrderSeen = remember { booleanArrayOf(false) }
+    LaunchedEffect(ui.footageSort, ui.footageByMonth) {
+        if (!footageOrderSeen[0]) { footageOrderSeen[0] = true; return@LaunchedEffect }
+        launch { footageGridState.scrollToItem(0) }
+        launch { footageListState.scrollToItem(0) }
     }
 
     // load (or reload) everything the phone remembers
@@ -1384,34 +1888,114 @@ fun GalleryScreen(ui: GalleryUiState, onOpenEditor: (EditorRequest) -> Unit) {
         }
     }
 
-    // Import video: pick a video, then open it in the editor. (3.1) A video seen before asks first (ReimportDialog); Cancel stays here.
-    // Reconnect video: the same picker, but the chosen video is attached to the session that lost its video, and you stay in the Gallery.
+    // (4.0-C) Import video: pick one or several videos. Each new one is saved and put in the scan queue (AnalysisQueue): the Gallery
+    // stays open and Find solves runs in the background. With one video, one seen before asks first, as before 4.0 (ReimportDialog,
+    // or KnownSingleDialog for an old single solve); with several, the ones seen before are skipped and counted.
+    // Reconnect video: its own picker; the chosen video is attached to the session that lost its video, and you stay in the Gallery.
     var reimportAsk by remember { mutableStateOf<Pair<Uri, Footage>?>(null) }
-    var importKindFor by remember { mutableStateOf<Uri?>(null) }                 // (3.2-F) a new video: "A session or one solve?"
     var knownSingle by remember { mutableStateOf<Pair<Uri, Footage>?>(null) }    // (3.2-F) a single solve picked again
+    var asking by remember { mutableStateOf<ScanJob?>(null) }                   // (4.0-C) the progress panel's "Choose": which number?
+    var hintsFor by remember { mutableStateOf<Long?>(null) }                    // (4.0-G) the video whose "places to check" window is open
+    var clipSettingsFor by remember { mutableStateOf<ClipSettingsAsk?>(null) }   // (4.0) the "Clip settings" window for many clips
+    var showScanFilter by remember { mutableStateOf(false) }                    // (4.0) the Sessions tab's Filter window
+    var showClipDefaults by remember { mutableStateOf(false) }                  // (4.0) the Clip settings button: new videos, or all
+    val notificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
+
+    /** (4.0-C) Saves the new videos [uris] and queues their scans. [skipped]: picked videos that were imported before. */
+    fun importNew(uris: List<Uri>, skipped: Int) {
+        // Android 13+ asks once whether CubeCut may show its progress notification
+        if (uris.isNotEmpty() && Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        scope.launch {
+            var failed = 0
+            val made = ArrayList<Footage>()
+            for ((i, uri) in uris.withIndex()) {
+                // (4.0-N, owner 2026-12-01) many videos take a while: count them under the tabs as they go
+                if (uris.size > 1) message = "Importing ${uris.size} videos: ${i + 1} of ${uris.size}…"
+                val f = withContext(Dispatchers.IO) {
+                    try {
+                        val dur = readDurationMs(context, uri)
+                        if (dur <= 0) null
+                        else SessionStore.openOrCreate(context, uri, dur, ui.newBefore, ui.newAfter, ui.newScramble).footage
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        null
+                    }
+                }
+                if (f == null) failed++ else made.add(f)
+            }
+            for (f in made) AnalysisQueue.enqueue(context, f)
+            message = listOfNotNull(
+                when (made.size) {
+                    0 -> null
+                    1 -> "Imported \"${made[0].title}\". CubeCut finds its solves in the background."
+                    else -> "Imported ${made.size} videos. CubeCut finds their solves in the background."
+                },
+                if (skipped == 1) "1 was imported before." else if (skipped > 1) "$skipped were imported before." else null,
+                if (failed == 1) "1 couldn't be read." else if (failed > 1) "$failed couldn't be read." else null
+            ).joinToString(" ").ifEmpty { "Nothing new to import." }
+            if (made.isNotEmpty()) {
+                ui.tab = 1
+                ui.flashFootage = made[0].id
+            }
+            // (4.0-F) one new video: its tags are asked now, while Find solves already runs; several videos ask nothing
+            if (uris.size == 1 && made.size == 1 && skipped == 0) {
+                tagVideosAtImport = true
+                tagVideos = made
+            }
+            ui.refresh++
+        }
+    }
+    val importPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isEmpty()) return@rememberLauncherForActivityResult
+        // (4.0-N, owner 2026-12-01) with 160 videos nothing showed for many seconds while each was checked: say so at once, and count
+        val picked = uris.distinct()
+        if (picked.size > 1) message = "Importing ${picked.size} videos…"
+        scope.launch {
+            withContext(Dispatchers.IO) { for (u in picked) SessionStore.keepAccess(context, u) }
+            val known = picked.mapIndexed { i, u ->
+                if (picked.size > 1) message = "Importing ${picked.size} videos: checking ${i + 1} of ${picked.size}…"
+                u to findImportedBefore(context, u)
+            }
+            if (known.size == 1) {
+                val (uri, k) = known[0]
+                when {
+                    k != null && k.isSingle -> knownSingle = uri to k
+                    k != null -> reimportAsk = uri to k
+                    else -> importNew(listOf(uri), 0)
+                }
+            } else {
+                importNew(known.filter { it.second == null }.map { it.first }, known.count { it.second != null })
+            }
+        }
+    }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         val target = relinkFor
         relinkFor = null
-        if (uri != null) {
+        if (uri != null && target != null) {
             SessionStore.keepAccess(context, uri)
-            if (target == null) {
-                scope.launch {
-                    val known = findImportedBefore(context, uri)
-                    when {
-                        known != null && known.isSingle -> knownSingle = uri to known
-                        known != null -> reimportAsk = uri to known
-                        else -> importKindFor = uri
-                    }
+            scope.launch {
+                message = withContext(Dispatchers.IO) {
+                    try { SessionStore.relink(context, target, uri) } catch (e: Exception) { "Couldn't reconnect: ${e.message ?: e.javaClass.simpleName}" }
                 }
-            } else {
-                scope.launch {
-                    message = withContext(Dispatchers.IO) {
-                        try { SessionStore.relink(context, target, uri) } catch (e: Exception) { "Couldn't reconnect: ${e.message ?: e.javaClass.simpleName}" }
-                    }
-                    ui.refresh++
-                }
+                ui.refresh++
             }
         }
+    }
+    // (4.0-C) the progress panel's "Choose": the same question as in the editor; the answer scans the video again near that number
+    val askingJob = asking
+    val question = askingJob?.outcome?.question
+    if (askingJob != null && question != null && askingJob.state == ScanState.ASKS) {
+        TimerQuestionDialog(
+            question = question,
+            onChoose = { c -> asking = null; AnalysisQueue.again(context, askingJob, c.box) },
+            onNeither = { asking = null; AnalysisQueue.settleWithoutTimer(context, askingJob.footageId); ui.refresh++ },
+            onDismiss = { asking = null }
+        )
     }
     val reimport = reimportAsk
     if (reimport != null) {
@@ -1430,28 +2014,6 @@ fun GalleryScreen(ui: GalleryUiState, onOpenEditor: (EditorRequest) -> Unit) {
         ui.tab = 0
         ui.openClip = footageId to stopSec
         ui.refresh++
-    }
-    val kindUri = importKindFor
-    if (kindUri != null) {
-        ImportKindDialog(
-            onSession = { importKindFor = null; onOpenEditor(EditorRequest(kindUri, null)) },
-            onSingle = {
-                // saved at once with no time; the viewer opens on it and asks for the time over the video
-                importKindFor = null
-                scope.launch {
-                    val made = withContext(Dispatchers.IO) {
-                        try {
-                            val dur = readDurationMs(context, kindUri)
-                            if (dur <= 0) null else SessionStore.createSingle(context, kindUri, dur, "", 0, false, "", "", null, null)
-                        } catch (e: Exception) {
-                            null
-                        }
-                    }
-                    if (made == null) message = "Couldn't read that video. Try another file." else showSolve(made.first.id, made.second)
-                }
-            },
-            onCancel = { importKindFor = null }
-        )
     }
     val againSingle = knownSingle
     if (againSingle != null) {
@@ -1488,15 +2050,18 @@ fun GalleryScreen(ui: GalleryUiState, onOpenEditor: (EditorRequest) -> Unit) {
                             if (p.footage != null) SessionStore.setFootageTrashed(context, p.footage.id, stamp)
                             else if (p.export != null) SessionStore.setExportTrashed(context, p.export, stamp)
                             for (e in p.batch) SessionStore.setExportTrashed(context, e.id, stamp)
+                            for (f in p.videos) SessionStore.setFootageTrashed(context, f.id, stamp)
                         } catch (e: Exception) {
                         }
                     }
                     message = when {
+                        p.videos.size > 1 -> "Deleted ${p.videos.size} videos. You can bring them back from Recently deleted."
                         p.batch.size > 1 -> "Deleted ${p.batch.size} files. You can bring them back from Recently deleted."
                         p.trashing -> "Deleted \"${p.name}\". You can bring it back from Recently deleted."
                         else -> "Restored \"${p.name}\"."
                     }
                     if (p.batch.isNotEmpty()) exitSelection()
+                    if (p.videos.isNotEmpty()) exitVideoSelection()
                     ui.refresh++
                 }
             } else {
@@ -1537,6 +2102,28 @@ fun GalleryScreen(ui: GalleryUiState, onOpenEditor: (EditorRequest) -> Unit) {
         }
     }
 
+    /**
+     * (4.0-E) Moves the original videos of the ticked sessions to the trash, in one request (Android asks once). A video picked from a
+     * folder view can't be trashed from here: it is left out and named.
+     */
+    fun startVideoTrash(videos: List<Footage>) {
+        val found = videos.mapNotNull { f -> SessionStore.mediaStoreUriOf(f.uri)?.let { f to it } }
+        val left = videos.filter { f -> found.none { it.first.id == f.id } }
+        if (found.isEmpty()) {
+            message = "Can't delete these videos from here. They were picked from a folder view: delete them in your Files app instead."
+            return
+        }
+        try {
+            val request = MediaStore.createTrashRequest(context.contentResolver, found.map { it.second }, true)
+            pendingTrash = PendingTrash(null, null, true, videos = found.map { it.first })
+            if (left.isNotEmpty()) message = "Left out, picked from a folder view: " + left.joinToString(", ") { it.title } + "."
+            trashLauncher.launch(IntentSenderRequest.Builder(request.intentSender).build())
+        } catch (e: Exception) {
+            pendingTrash = null
+            message = "Couldn't ask Android: ${e.message ?: e.javaClass.simpleName}"
+        }
+    }
+
     // the Recently deleted list is read again whenever it is open and something changed
     LaunchedEffect(showTrash, ui.refresh) {
         if (showTrash) {
@@ -1547,16 +2134,35 @@ fun GalleryScreen(ui: GalleryUiState, onOpenEditor: (EditorRequest) -> Unit) {
     }
 
     val d = data
+    // (4.0-F) the cube models already used, for the tag windows: your own list, typed once, then picked
+    val knownCubes: List<String> = remember(d) { if (d == null) emptyList() else orderTags(d.footage.map { it.cube } + d.clips.map { it.cube }, emptyList()) }
     val statsById: Map<Long, FootageStats> = remember(d) {
         if (d == null) emptyMap() else d.footage.associate { it.id to statsOf(d.clipsOf(it.id)) }
     }
+    // (4.0-C) the Sessions tab's videos: every video, also single solves; the switch picks sessions or single solves, (4.0) the filter
+    // how their scan stands. Worked out again when a scan ends (AnalysisQueue.finished)
+    val scansDone = AnalysisQueue.finished
+    val shownVideos: List<Footage> = remember(d, ui.footageSort, ui.footageKind, ui.scanFilter, scansDone) {
+        if (d == null) emptyList() else {
+            val picked = when (ui.footageKind) {
+                FootageKind.ALL -> d.footage
+                FootageKind.SESSIONS -> d.footage.filter { !isOneSolve(it, statsById[it.id]) }
+                FootageKind.SINGLES -> d.footage.filter { isOneSolve(it, statsById[it.id]) }
+            }.filter { f -> scanFilterMatches(ui.scanFilter, f, AnalysisQueue.jobOf(f.id), d.hints[f.id]?.size ?: 0, statsById[f.id]?.check ?: 0) }
+            sortFootage(picked, ui.footageSort, statsById)
+        }
+    }
+
     // the Clips tab's clips, filtered and sorted
-    val shownClips: List<GalleryClip> = remember(d, ui.hidden, ui.exportFilter, ui.checkOnly, ui.clipKeys, ui.puzzleFilter, ui.categoryFilter, ui.sharedFilter) {
+    val shownClips: List<GalleryClip> = remember(d, ui.hidden, ui.exportFilter, ui.checkOnly, ui.newOnly, ui.seenKeys, ui.clipKeys, ui.puzzleFilter, ui.sharedFilter, ui.cubeFilter, ui.placeFilter, ui.penaltyFilter, ui.fasterThan) {
         if (d == null) emptyList()
         else sortClips(
             d.clips.filter { c ->
-                c.footage.id !in ui.hidden && (!ui.checkOnly || c.needsCheck) &&
-                        tagMatches(c.puzzle, ui.puzzleFilter) && tagMatches(c.category, ui.categoryFilter) &&
+                c.footage.id !in ui.hidden && (!ui.checkOnly || c.needsCheck) && (!ui.newOnly || isNewClip(c, ui)) &&
+                        tagMatches(c.puzzle, ui.puzzleFilter) &&
+                        tagMatches(c.cube, ui.cubeFilter) && tagMatches(c.place, ui.placeFilter) &&
+                        ui.penaltyFilter.matches(c.cut.plus2Count, c.cut.dnf) &&
+                        ui.fasterThan.let { max -> max == null || (c.seconds ?: Double.MAX_VALUE) < max } &&
                         sharedMatches(c.sharedList, ui.sharedFilter) && when (ui.exportFilter) {
                     ExportFilter.ALL -> true
                     ExportFilter.EXPORTED -> c.exported != null
@@ -1567,33 +2173,89 @@ fun GalleryScreen(ui: GalleryUiState, onOpenEditor: (EditorRequest) -> Unit) {
         )
     }
 
+    // (4.0) the groups of the Clips tab and the Sessions tab, and the rows they show (a heading, then its items unless folded). The
+    // visible lists are what is on screen: hold-and-drag ticks along them, All ticks them, the viewer swipes through them
+    val clipRows: List<GroupRow<GalleryClip>> = remember(shownClips, ui.clipGroup, ui.folded) {
+        val groups = when (ui.clipGroup) {
+            ClipGroup.NONE -> listOf(ListGroup("", "", shownClips))
+            ClipGroup.SESSION -> groupsInOrder(shownClips, { ClipGroup.SESSION.prefix + it.footage.id }, { it.footage.title })
+            ClipGroup.EVENT -> groupByEvent(shownClips) { it.puzzle }
+            ClipGroup.TIME -> groupByTime(shownClips, ui.clipKeys.firstOrNull() == ClipKey.TIME_SLOWEST) { it.seconds }
+        }
+        rowsOf(groups, ui.folded, ui.clipGroup != ClipGroup.NONE) { it.listKey }
+    }
+    val visibleClips: List<GalleryClip> = remember(clipRows) { visibleItems(clipRows) }
+    val videoRows: List<GroupRow<Footage>> = remember(shownVideos, ui.footageByMonth, ui.folded) {
+        val groups = if (ui.footageByMonth) groupsInOrder(shownVideos, { monthKey(dateOf(it)) }, { monthTitle(monthKey(dateOf(it))) })
+        else listOf(ListGroup("", "", shownVideos))
+        rowsOf(groups, ui.folded, ui.footageByMonth) { "f" + it.id }
+    }
+    val visibleVideos: List<Footage> = remember(videoRows) { visibleItems(videoRows) }
+    fun toggleFold(key: String) {
+        ui.folded = if (key in ui.folded) ui.folded - key else ui.folded + key
+        ui.save()
+    }
+    // (owner, 2026-11-29) Fold all / Open all, under Clip settings while the tab on screen is grouped: folds every heading when one is
+    // open, else opens them all. Only this tab's groups change (the other tab's keys are kept).
+    @Composable
+    fun FoldAllButton(rows: List<GroupRow<*>>) {
+        val keys = rows.mapNotNull { (it as? GroupRow.Heading<*>)?.group?.key }
+        if (keys.isEmpty()) return
+        val anyOpen = keys.any { it !in ui.folded }
+        TextButton(
+            onClick = { ui.folded = if (anyOpen) ui.folded + keys else ui.folded - keys.toSet(); ui.save() },
+            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+            modifier = Modifier.height(28.dp)
+        ) { Text(if (anyOpen) "Fold all" else "Open all", style = MaterialTheme.typography.labelMedium, maxLines = 1) }
+    }
+
+    // (4.0, owner 2026-11-30) each heading's Select all while ticking: the group's clips (or videos) that the bar's All would tick
+    fun clipGroupSelect(items: List<GalleryClip>, loaded: GalleryData): GroupSelect? {
+        if (!ui.selecting) return null
+        val keys = items.filter { selectable(it, loaded.openable) }.map { it.listKey }.toSet()
+        val allOn = keys.isNotEmpty() && ui.selected.containsAll(keys)
+        return GroupSelect(allOn, keys.isNotEmpty()) { ui.selected = if (allOn) ui.selected - keys else ui.selected + keys }
+    }
+    fun videoGroupSelect(items: List<Footage>): GroupSelect? {
+        if (!ui.selectingVideos) return null
+        val ids = items.filter { !AnalysisQueue.isBusy(it.id) }.map { it.id }.toSet()
+        val allOn = ids.isNotEmpty() && ui.selectedVideos.containsAll(ids)
+        return GroupSelect(allOn, ids.isNotEmpty()) {
+            ui.selectedVideos = if (allOn) ui.selectedVideos - ids else ui.selectedVideos + ids
+            if (ui.selectedVideos.isEmpty()) ui.selectingVideos = false        // as the bar's None
+        }
+    }
+
     // the light-up itself: scroll the video or clip into view (only if it isn't already fully on screen), then a blue glow and border
+
     // that comes up quickly, stays a moment and fades out (about 1.7 s in all)
     val latestData by rememberUpdatedState(d)
-    val latestShown by rememberUpdatedState(shownClips)
-    val latestStats by rememberUpdatedState(statsById)
+    val latestClipRows by rememberUpdatedState(clipRows)
+    val latestVideoRows by rememberUpdatedState(videoRows)
     LaunchedEffect(flashRun) {
         val target = flashTarget ?: return@LaunchedEffect
         flashTarget = null
         val run = flashRun
-        val loaded = latestData ?: return@LaunchedEffect
+        if (latestData == null) return@LaunchedEffect          // (the data is loaded first)
         val key: String
         val footageId = target.footageId
         val back = target.clip
         if (footageId != null) {
-            val order = sortFootage(loaded.footage.filter { !it.isSingle }, ui.footageSort, latestStats)
-            val i = order.indexOfFirst { it.id == footageId }
-            if (i < 0) return@LaunchedEffect
+            // (4.0) its row (headings count as rows); a folded month opens, so the video can be pointed at
+            unfoldGroupOf(latestVideoRows, ui) { it.id == footageId }
+            val i = awaitRow({ latestVideoRows }) { it.id == footageId } ?: return@LaunchedEffect   // (filtered out: nothing to point at)
             if (ui.footageGrid) revealGridItem(footageGridState, i) else revealListItem(footageListState, i)
             key = "f_$footageId"
         } else if (back != null) {
-            val shown = latestShown
             // the same clip, found by its key, or else by its video and its place in the video (in case the key changed, e.g. after an export)
-            var i = shown.indexOfFirst { it.listKey == back.listKey }
-            if (i < 0) i = shown.indexOfFirst { it.footage.id == back.footage.id && Math.abs(it.cut.stopSec - back.cut.stopSec) < SAME_SOLVE_SEC }
-            if (i < 0) return@LaunchedEffect          // filtered out of the Clips tab: nothing to point at
+            val same: (GalleryClip) -> Boolean = { it.listKey == back.listKey }
+            val near: (GalleryClip) -> Boolean = { it.footage.id == back.footage.id && Math.abs(it.cut.stopSec - back.cut.stopSec) < SAME_SOLVE_SEC }
+            val match = if (latestClipRows.any { r -> groupHas(r, same) }) same else near
+            unfoldGroupOf(latestClipRows, ui, match)
+            val i = awaitRow({ latestClipRows }, match) ?: return@LaunchedEffect          // filtered out of the Clips tab: nothing to point at
+            val clip = (latestClipRows.getOrNull(i) as? GroupRow.Item)?.item ?: return@LaunchedEffect
             if (ui.clipsGrid) revealGridItem(clipsGridState, i) else revealListItem(clipsListState, i)
-            key = "c_" + shown[i].listKey
+            key = "c_" + clip.listKey
         } else {
             return@LaunchedEffect
         }
@@ -1620,7 +2282,7 @@ fun GalleryScreen(ui: GalleryUiState, onOpenEditor: (EditorRequest) -> Unit) {
         ) {
             // ===== header (while choosing clips: how many are chosen, All / None, the bin, Export) =====
             if (ui.selecting && d != null) {
-                val pickable = shownClips.filter { selectable(it, d.openable) }.map { it.listKey }.toSet()
+                val pickable = visibleClips.filter { selectable(it, d.openable) }.map { it.listKey }.toSet()
                 val allOn = pickable.isNotEmpty() && ui.selected.containsAll(pickable)
                 val ticked = d.clips.filter { it.listKey in ui.selected }
                 val canExport = ticked.any { exportable(it, d.openable) }
@@ -1646,13 +2308,7 @@ fun GalleryScreen(ui: GalleryUiState, onOpenEditor: (EditorRequest) -> Unit) {
                     TextButton(onClick = { ui.selected = if (allOn) ui.selected - pickable else ui.selected + pickable }) {
                         Text(if (allOn) "None" else "All")
                     }
-                    // (3.1-E) the red bin: deletes the exported files of the ticked clips (it warns first)
-                    IconButton(
-                        onClick = { askDelete = true }, enabled = hasFiles && batchDone < 0,
-                        modifier = Modifier.semantics { contentDescription = "Delete exported files" }
-                    ) {
-                        TrashIcon(if (hasFiles && batchDone < 0) AppColors.danger else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f), 24.dp)
-                    }
+                    // (4.0) the main action alone on this row; the bin is apart, at the bottom right (owner, 2026-11-26: as on Sessions)
                     Button(onClick = { askExport = true }, enabled = canExport && batchDone < 0) { Text("Export") }
                 }
                 // one switch for the scramble of every chosen clip (each one can still differ: change it in the player)
@@ -1669,12 +2325,12 @@ fun GalleryScreen(ui: GalleryUiState, onOpenEditor: (EditorRequest) -> Unit) {
                         Switch(checked = onCount == chosenNow.size, onCheckedChange = { on -> setScrambleForSelected(on, chosenNow, d) })
                     }
                 }
-                // (3.2-B) the puzzle tag of the chosen clips (a clip whose solve was deleted has no cut to tag)
+                // (3.2-B) the event tag of the chosen clips (a clip whose solve was deleted has no cut to tag)
                 val taggable = ticked.filter { it.index >= 0 }
                 if (taggable.isNotEmpty()) {
                     val labels = taggable.map { it.tagText }.distinct()
-                    // the puzzles' logos: one when they agree, each one (up to four) when they're mixed
-                    val logos = orderTags(taggable.map { it.puzzle }, PUZZLES).take(4)
+                    // the events' logos: one when they agree, each one (up to four) when they're mixed
+                    val logos = orderTags(taggable.map { it.puzzle }, EVENTS).take(4)
                     Row(Modifier.fillMaxWidth().padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                         for (p in logos) {
                             PuzzleIcon(p, MaterialTheme.colorScheme.primary, if (logos.size == 1) 22.dp else 18.dp)
@@ -1682,12 +2338,79 @@ fun GalleryScreen(ui: GalleryUiState, onOpenEditor: (EditorRequest) -> Unit) {
                         }
                         if (logos.size > 1) Spacer(Modifier.width(4.dp))
                         Text(
-                            "Puzzle: " + (if (labels.size == 1) labels[0].ifEmpty { "not tagged" } else "mixed"),
+                            "Event: " + (if (labels.size == 1) labels[0].ifEmpty { "not tagged" } else "mixed"),
                             style = MaterialTheme.typography.bodyMedium,
                             maxLines = 1, overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f)
                         )
-                        TextButton(onClick = { tagSelection = true }, enabled = batchDone < 0) { Text("Set puzzle\u2026") }
+                    }
+                    // (4.0) the settings as buttons, side by side, as on the Sessions tab. Light blue (tonal): they change things,
+                    // the filled main action does the work, red outlines remove (owner, 2026-11-27)
+                    Row(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        SettingButton("Set tags…", { c -> TagIcon(c, 18.dp) }, batchDone < 0, Modifier.weight(1f)) { tagSelection = true }
+                        SettingButton("Clip settings…", { c -> GearIcon(c, 18.dp) }, batchDone < 0, Modifier.weight(1f)) {
+                            clipSettingsFor = clipSettingsOfTicked(d)
+                        }
+                    }
+                }
+                // (3.1-E) deletes the exported files of the ticked clips (it warns first). (4.0) A full-width row of its own; like the
+                // viewer's Delete file, a tap when there is nothing to delete says why (owner, 2026-11-26)
+                DeleteOutlinedButton("Delete exported files", hasFiles && batchDone < 0, Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 4.dp)) {
+                    if (hasFiles && batchDone < 0) askDelete = true
+                    else message = if (batchDone >= 0) "Wait for the export to finish."
+                    else "Not exported yet, so there's no file to delete.\nWrong solve? Open it and tap Editor to fix or delete it."
+                }
+            } else if (ui.selectingVideos && d != null) {
+                // (4.0-E) ticking videos (owner, 2026-11-26/27). Row 1: close, how many, All / None, the main action (Find solves, filled).
+                // Row 2: Set tags and Clip settings, light blue (tonal), side by side. Row 3, apart: what removes things, both in red
+                // outline (Delete videos with the bin, Forget). Each of those two warns first, with a solid red button.
+                val tickedVideos = d.footage.filter { it.id in ui.selectedVideos }
+                val pickable = visibleVideos.filter { !AnalysisQueue.isBusy(it.id) }.map { it.id }.toSet()
+                val allOn = pickable.isNotEmpty() && ui.selectedVideos.containsAll(pickable)
+                val canTrash = tickedVideos.any { it.trashedMs == 0L && d.openable[it.id] == true } && batchDone < 0
+                val canForget = tickedVideos.isNotEmpty() && batchDone < 0
+                val scannable = tickedVideos.filter { !it.isSingle && d.openable[it.id] == true }
+                Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = { exitVideoSelection() }) { Text("✕", style = MaterialTheme.typography.titleLarge) }
+                    Column(Modifier.weight(1f)) {
+                        Text("${tickedVideos.size} selected", style = MaterialTheme.typography.titleLarge)
+                        Text("Tap or hold and drag to tick", style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    TextButton(onClick = {
+                        ui.selectedVideos = if (allOn) ui.selectedVideos - pickable else ui.selectedVideos + pickable
+                        if (ui.selectedVideos.isEmpty()) ui.selectingVideos = false
+                    }) { Text(if (allOn) "None" else "All") }
+                    // (4.0) Find solves for every ticked video, one after another (a re-scan keeps what was changed, ADR-0013)
+                    Button(
+                        onClick = {
+                            val vids = scannable.filter { !AnalysisQueue.isBusy(it.id) }
+                            for (f in vids) AnalysisQueue.enqueue(context, f)
+                            message = if (vids.isEmpty()) "None of these can be scanned now." else "Finding solves in ${clipsText(vids.size, "video")}, one after another."
+                            exitVideoSelection()
+                        },
+                        enabled = scannable.isNotEmpty()
+                    ) { Text("Find solves") }
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SettingButton("Set tags…", { c -> TagIcon(c, 18.dp) }, tickedVideos.isNotEmpty(), Modifier.weight(1f)) {
+                        tagVideos = tickedVideos; tagVideosAtImport = false
+                    }
+                    // (4.0) the scramble and extra time of every clip of the ticked videos
+                    SettingButton("Clip settings…", { c -> GearIcon(c, 18.dp) }, tickedVideos.any { !it.isSingle }, Modifier.weight(1f)) {
+                        val vids = tickedVideos.filter { !it.isSingle }
+                        clipSettingsFor = ClipSettingsAsk("Clip settings for ${clipsText(vids.size, "video")}", vids, emptyList())
+                    }
+                }
+                Row(Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    // (4.0) like the viewer's Delete file: when it can't, a tap says why instead of nothing happening
+                    DeleteOutlinedButton("Delete videos", canTrash, Modifier.weight(1f)) {
+                        if (canTrash) askDeleteVideos = tickedVideos
+                        else message = if (batchDone >= 0) "Wait for the export to finish."
+                        else "These videos are already deleted or missing, so there's nothing to move to the trash."
+                    }
+                    DeleteOutlinedButton("Forget", canForget, Modifier.weight(1f), bin = false) {
+                        if (canForget) forgettingMany = tickedVideos
+                        else message = "Wait for the export to finish."
                     }
                 }
             } else Row(Modifier.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -1700,7 +2423,7 @@ fun GalleryScreen(ui: GalleryUiState, onOpenEditor: (EditorRequest) -> Unit) {
                 Column(Modifier.weight(1f)) {
                     Text("CubeCut", style = MaterialTheme.typography.titleLarge)
                     Text(
-                        if (d == null) "Loading..." else "${d.clips.size} clips in ${d.footage.count { !it.isSingle }} sessions",
+                        if (d == null) "Loading..." else "${d.clips.size} clips from ${d.footage.size} videos",
                         style = MaterialTheme.typography.bodySmall
                     )
                 }
@@ -1708,52 +2431,120 @@ fun GalleryScreen(ui: GalleryUiState, onOpenEditor: (EditorRequest) -> Unit) {
                     TextButton(onClick = { showMore = true }) { Text("\u22EE") }
                     DropdownMenu(expanded = showMore, onDismissRequest = { showMore = false }) {
                         DropdownMenuItem(text = { Text("Refresh") }, onClick = { showMore = false; ui.refresh++ })
+                        // (4.0-D) every New badge goes
+                        DropdownMenuItem(
+                            text = { Text("Mark all as seen") }, enabled = d?.clips?.any { isNewClip(it, ui) } == true,
+                            onClick = {
+                                showMore = false
+                                ui.seenKeys = ui.seenKeys + (d?.clips?.map { it.listKey } ?: emptyList())
+                                scope.launch {
+                                    withContext(Dispatchers.IO) { try { SessionStore.markAllSeen(context) } catch (e: Exception) { } }
+                                    ui.refresh++
+                                }
+                            }
+                        )
                         DropdownMenuItem(text = { Text("Recently deleted") }, onClick = { showMore = false; showTrash = true })
                         DropdownMenuItem(
                             text = { Text("Backup and restore") }, enabled = batchDone < 0,
                             onClick = { showMore = false; showBackup = true }
                         )
                         DropdownMenuItem(text = { Text("Settings") }, onClick = { showMore = false; showSettings = true })
+                        // (4.0, owner 2026-12-03) help, ideas and bug reports (ADR-0021)
+                        DropdownMenuItem(
+                            text = { Text("Join the Discord") },
+                            onClick = {
+                                showMore = false
+                                if (!openLink(context, DISCORD_URL)) {
+                                    message = "No app here opens it. Type ${DISCORD_URL.removePrefix("https://")} into a browser."
+                                }
+                            }
+                        )
                     }
                 }
-                Button(onClick = { relinkFor = null; picker.launch(arrayOf("video/*")) }) { Text("Import video") }
+                // (4.0) "How to film": the set-ups CubeCut reads well
+                IconButton(onClick = { showGuide = true }, modifier = Modifier.size(40.dp).semantics { contentDescription = "How to film" }) {
+                    NoteSymbol(NoteKind.INFO)
+                }
+                Button(onClick = { relinkFor = null; importPicker.launch(arrayOf("video/*")) }) { Text("Import video") }
             }
+
+            // ===== (4.0-C) Find solves in the background: one slim line, tap it for every video =====
+            ScanProgressPanel(
+                onOpen = { job -> d?.footage?.firstOrNull { it.id == job.footageId }?.let { openFootage(it, d.openable[it.id] == true) } },
+                onChoose = { job -> asking = job },
+                onHints = { job -> hintsFor = job.footageId },
+                onAgain = { job -> AnalysisQueue.again(context, job, null) },
+                modifier = Modifier.padding(bottom = 4.dp)
+            )
 
             // ===== the two tabs =====
             TabRow(selectedTabIndex = ui.tab) {
-                Tab(selected = ui.tab == 0, onClick = { ui.tab = 0 }, text = { Text("Clips") })
-                Tab(selected = ui.tab == 1, onClick = { if (!ui.selecting) ui.tab = 1 }, text = { Text("Footage") })
+                Tab(selected = ui.tab == 0, onClick = { if (!ui.selectingVideos) ui.tab = 0 }, text = { Text("Clips") })
+                Tab(selected = ui.tab == 1, onClick = { if (!ui.selecting) ui.tab = 1 }, text = { Text("Sessions") })
             }
 
-            // ===== view switch, sort and filter =====
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                val grid = if (ui.tab == 0) ui.clipsGrid else ui.footageGrid
-                OutlinedButton(onClick = {
-                    if (ui.tab == 0) ui.clipsGrid = !ui.clipsGrid else ui.footageGrid = !ui.footageGrid
-                    ui.save()
-                }) { Text(if (grid) "List view" else "Grid view") }
-                if (ui.tab == 0) {
-                    OutlinedButton(onClick = { showSort = true }) { Text("Sort") }
-                    OutlinedButton(onClick = { showFilter = true }) { Text(if (ui.filterActive) "Filter \u2022" else "Filter") }
-                } else {
-                    SortMenu(ui.footageSort.label, FootageSort.entries.map { it to it.label }) { ui.footageSort = it; ui.save() }
+            // ===== view switch, sort and filter; (4.0) Clip settings at the right, light blue with a gear (owner, 2026-11-26/27).
+            // While ticking it hides: the selection bar has its own Clip settings for the ticked items, and two buttons with one name
+            // that do different things confuse. Sort and Filter stay (filter, then All, then Find solves) =====
+            // narrower padding than a standard button, so the four fit on one line on a usual phone
+            val compact = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+            Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                FlowRow(
+                    Modifier.weight(1f),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    val grid = if (ui.tab == 0) ui.clipsGrid else ui.footageGrid
+                    OutlinedButton(contentPadding = compact, onClick = {
+                        if (ui.tab == 0) ui.clipsGrid = !ui.clipsGrid else ui.footageGrid = !ui.footageGrid
+                        ui.save()
+                    }) { Text(if (grid) "List view" else "Grid view") }
+                    if (ui.tab == 0) {
+                        OutlinedButton(onClick = { showSort = true }, contentPadding = compact) { Text("Sort") }
+                        OutlinedButton(onClick = { showFilter = true }, contentPadding = compact) { Text(if (ui.filterActive) "Filter \u2022" else "Filter") }
+                    } else {
+                        SortMenu(
+                            ui.footageSort.label, FootageSort.entries.map { it to it.label }, compact,
+                            toggle = "Group by month", toggleOn = ui.footageByMonth, onToggle = { ui.footageByMonth = !ui.footageByMonth; ui.save() }
+                        ) { ui.footageSort = it; ui.save() }
+                        OutlinedButton(onClick = { showScanFilter = true }, contentPadding = compact) { Text(if (ui.scanFilter != ScanFilter.ANY) "Filter \u2022" else "Filter") }
+                    }
+                }
+                if (!ui.selecting && !ui.selectingVideos) {
+                    FilledTonalButton(
+                        onClick = { showClipDefaults = true },
+                        contentPadding = PaddingValues(start = 10.dp, end = 14.dp, top = 8.dp, bottom = 8.dp)
+                    ) {
+                        GearIcon(MaterialTheme.colorScheme.onSecondaryContainer, 18.dp)
+                        Spacer(Modifier.width(6.dp))
+                        Text("Clip settings", maxLines = 1)
+                    }
+                }
+            }
+            if (ui.tab == 1) {
+                // (4.0-C) sessions and single solves in one list, or one of them
+                Row(Modifier.fillMaxWidth().padding(bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    FlowRow(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        for (k in FootageKind.entries) ChoiceChip(k.label, ui.footageKind == k) { ui.footageKind = k; ui.save() }
+                    }
+                    FoldAllButton(videoRows)
+                }
+                // (4.0) the scan filter, as a chip that removes it
+                if (ui.scanFilter != ScanFilter.ANY) {
+                    Row(Modifier.padding(bottom = 4.dp)) { ActiveFilterChip("Scan: " + ui.scanFilter.label) { ui.scanFilter = ScanFilter.ANY; ui.save() } }
                 }
             }
             if (ui.tab == 0) {
-                Text(
-                    "Sorted by " + ui.clipKeys.joinToString(", then ") { it.short } +
-                            (if (ui.clipsGrid) "  |  pinch the grid to resize" else ""),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
-                    maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(bottom = 4.dp)
-                )
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "Sorted by " + ui.clipKeys.joinToString(", then ") { it.short } +
+                                (if (ui.clipsGrid) "  |  pinch the grid to resize" else ""),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f).padding(bottom = 4.dp)
+                    )
+                    FoldAllButton(clipRows)
+                }
                 // ===== what the Clips tab is filtered by: one chip per filter, tap a chip to remove that filter =====
                 if (d != null && ui.filterActive) {
                     val known = d.footage.map { it.id }
@@ -1769,10 +2560,13 @@ fun GalleryScreen(ui: GalleryUiState, onOpenEditor: (EditorRequest) -> Unit) {
                         ExportFilter.EXPORTED -> "Exported only"
                         ExportFilter.NOT_EXPORTED -> "Not exported only"
                     }
-                    val puzzleLabel = ui.puzzleFilter?.let { "Puzzle: " + it.ifEmpty { "not tagged" } }
-                    val typeLabel = ui.categoryFilter?.let { "Type: " + it.ifEmpty { "not tagged" } }
+                    val puzzleLabel = ui.puzzleFilter?.let { "Event: " + it.ifEmpty { "not tagged" } }
                     val sharedLabel = ui.sharedFilter?.let { if (it.isEmpty()) "Not shared yet" else "Shared on: $it" }
-                    val active = listOfNotNull(videoLabel, exportLabel, if (ui.checkOnly) "Needs a check" else null, puzzleLabel, typeLabel, sharedLabel).size
+                    // (4.0) every filter counts, so Clear all shows with two of any kind
+                    val active = listOfNotNull(
+                        videoLabel, exportLabel, if (ui.checkOnly) "Needs a check" else null, if (ui.newOnly) "New only" else null, puzzleLabel,
+                        sharedLabel, ui.cubeFilter, ui.placeFilter, if (ui.penaltyFilter != PenaltyFilter.ANY) "Penalty" else null, ui.fasterThan
+                    ).size
                     Row(
                         Modifier
                             .fillMaxWidth()
@@ -1784,9 +2578,13 @@ fun GalleryScreen(ui: GalleryUiState, onOpenEditor: (EditorRequest) -> Unit) {
                         if (videoLabel != null) ActiveFilterChip(videoLabel) { ui.hidden = emptySet(); ui.save() }
                         if (exportLabel != null) ActiveFilterChip(exportLabel) { ui.exportFilter = ExportFilter.ALL; ui.save() }
                         if (ui.checkOnly) ActiveFilterChip("Needs a check") { ui.checkOnly = false; ui.save() }
+                        if (ui.newOnly) ActiveFilterChip("New only") { ui.newOnly = false; ui.save() }
                         if (puzzleLabel != null) ActiveFilterChip(puzzleLabel) { ui.puzzleFilter = null; ui.save() }
-                        if (typeLabel != null) ActiveFilterChip(typeLabel) { ui.categoryFilter = null; ui.save() }
                         if (sharedLabel != null) ActiveFilterChip(sharedLabel) { ui.sharedFilter = null; ui.save() }
+                        ui.cubeFilter?.let { ActiveFilterChip("Cube: " + it.ifEmpty { "not tagged" }) { ui.cubeFilter = null; ui.save() } }
+                        ui.placeFilter?.let { ActiveFilterChip("Place: " + it.ifEmpty { "not tagged" }) { ui.placeFilter = null; ui.save() } }
+                        if (ui.penaltyFilter != PenaltyFilter.ANY) ActiveFilterChip("Penalty: " + ui.penaltyFilter.label) { ui.penaltyFilter = PenaltyFilter.ANY; ui.save() }
+                        ui.fasterThan?.let { ActiveFilterChip("Faster than ${formatSeconds(it)} s") { ui.fasterThan = null; ui.save() } }
                         if (active >= 2) {
                             Text(
                                 "Clear all",
@@ -1795,15 +2593,7 @@ fun GalleryScreen(ui: GalleryUiState, onOpenEditor: (EditorRequest) -> Unit) {
                                 fontWeight = FontWeight.SemiBold,
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(16.dp))
-                                    .clickable {
-                                        ui.hidden = emptySet()
-                                        ui.exportFilter = ExportFilter.ALL
-                                        ui.checkOnly = false
-                                        ui.puzzleFilter = null
-                                        ui.categoryFilter = null
-                                        ui.sharedFilter = null
-                                        ui.save()
-                                    }
+                                    .clickable { ui.clearClipFilters() }
                                     .padding(horizontal = 10.dp, vertical = 6.dp)
                             )
                         }
@@ -1852,17 +2642,19 @@ fun GalleryScreen(ui: GalleryUiState, onOpenEditor: (EditorRequest) -> Unit) {
                         )
                     } else if (page == 0) {
                         val shown = shownClips
+                        val rows = clipRows
+                        val vis = visibleClips                  // (4.0) what is on screen: folded groups left out
                         // tap: watch it (or, while choosing, tick it); the corner arrows: watch it while choosing.
                         // Long-press (and drag) is handled by the grid or list itself: see dragToSelect.
                         // (the tap Android sends when the finger lifts after a long-press is ignored)
                         val onTap: (GalleryClip) -> Unit = { clip ->
                             if (!drag.longPressed) {
-                                if (ui.selecting) toggleSelect(clip, d.openable) else ui.openViewer(shown, clip)
+                                if (ui.selecting) toggleSelect(clip, d.openable) else ui.openViewer(vis, clip)
                             }
                         }
-                        val onPreview: (GalleryClip) -> Unit = { clip -> if (!drag.longPressed) ui.openViewer(shown, clip) }
+                        val onPreview: (GalleryClip) -> Unit = { clip -> if (!drag.longPressed) ui.openViewer(vis, clip) }
                         // which clip is under a point of the grid or list (null = none, e.g. the gap between two pictures)
-                        fun indexAt(pos: Offset): Int? = if (ui.clipsGrid) {
+                        fun rowAt(pos: Offset): Int? = if (ui.clipsGrid) {
                             clipsGridState.layoutInfo.visibleItemsInfo.firstOrNull { info ->
                                 pos.x >= info.offset.x && pos.x < info.offset.x + info.size.width &&
                                         pos.y >= info.offset.y && pos.y < info.offset.y + info.size.height
@@ -1872,6 +2664,7 @@ fun GalleryScreen(ui: GalleryUiState, onOpenEditor: (EditorRequest) -> Unit) {
                                 pos.y >= info.offset && pos.y < info.offset + info.size
                             }?.index
                         }
+                        fun indexAt(pos: Offset): Int? = rowAt(pos)?.let { (rows.getOrNull(it) as? GroupRow.Item)?.visibleIndex }
                         fun viewportHeight(): Int =
                             if (ui.clipsGrid) clipsGridState.layoutInfo.viewportSize.height else clipsListState.layoutInfo.viewportSize.height
                         // the finger is over clip [to]: every clip from the first one to [to] is ticked (or unticked); going back undoes it
@@ -1879,14 +2672,14 @@ fun GalleryScreen(ui: GalleryUiState, onOpenEditor: (EditorRequest) -> Unit) {
                             val a = drag.anchor
                             if (a < 0) return
                             drag.last = to
-                            val range = (minOf(a, to)..maxOf(a, to)).mapNotNull { shown.getOrNull(it) }
+                            val range = (minOf(a, to)..maxOf(a, to)).mapNotNull { vis.getOrNull(it) }
                                 .filter { selectable(it, d.openable) }
                                 .map { it.listKey }.toSet()
                             ui.selected = if (drag.ticking) drag.base + range else drag.base - range
                         }
                         // a long-press on clip [i]: start choosing (or carry on), and tick it, or untick it if it was ticked
                         fun dragStart(i: Int): Boolean {
-                            val clip = shown.getOrNull(i) ?: return false
+                            val clip = vis.getOrNull(i) ?: return false
                             if (!selectable(clip, d.openable)) {
                                 message = notSelectableReason(clip, d.openable)
                                 return false
@@ -1904,7 +2697,7 @@ fun GalleryScreen(ui: GalleryUiState, onOpenEditor: (EditorRequest) -> Unit) {
                             return true
                         }
                         val dragModifier = Modifier.dragToSelect(
-                            key = shown, drag = drag,
+                            key = vis, drag = drag,
                             indexAt = { indexAt(it) }, viewportHeight = { viewportHeight() },
                             onStart = { dragStart(it) }, onOver = { dragOver(it) },
                             onSpeed = { autoScroll = it }, onEnd = { dragging = false }
@@ -1923,7 +2716,7 @@ fun GalleryScreen(ui: GalleryUiState, onOpenEditor: (EditorRequest) -> Unit) {
                         if (shown.isEmpty()) {
                             Text(
                                 if (ui.filterActive) "No clips match the filter. Remove a filter above, or tap Filter."
-                                else "No clips yet. Open a session in the editor and press Find solves.",
+                                else "No clips yet. Tap Import video: CubeCut finds the solves by itself.",
                                 style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(12.dp)
                             )
                         } else if (ui.clipsGrid) {
@@ -1936,10 +2729,16 @@ fun GalleryScreen(ui: GalleryUiState, onOpenEditor: (EditorRequest) -> Unit) {
                                 userScrollEnabled = !dragging,
                                 modifier = Modifier.fillMaxSize().then(dragModifier)
                             ) {
-                                gridItems(shown, key = { it.listKey }) { clip ->
+                                gridItems(rows, key = { it.rowKey }, span = { GridItemSpan(if (it is GroupRow.Heading) maxLineSpan else 1) }) cell@{ row ->
+                                    if (row is GroupRow.Heading) {
+                                        ClipGroupHeading(row, Modifier.animateItem(), clipGroupSelect(row.group.items, d)) { toggleFold(row.group.key) }
+                                        return@cell
+                                    }
+                                    val clip = (row as GroupRow.Item).item
                                     ClipCell(
                                         clip, d.openable, ui.clipsColumns, ui.selecting, clip.listKey in ui.selected, Modifier.animateItem(),
                                         highlight = if (flashKey == "c_" + clip.listKey) flashLevel else 0f,
+                                        isNew = isNewClip(clip, ui),
                                         onPreview = { onPreview(clip) }
                                     ) { onTap(clip) }
                                 }
@@ -1951,22 +2750,94 @@ fun GalleryScreen(ui: GalleryUiState, onOpenEditor: (EditorRequest) -> Unit) {
                                 contentPadding = PaddingValues(bottom = 8.dp),
                                 userScrollEnabled = !dragging
                             ) {
-                                listItems(shown, key = { it.listKey }) { clip ->
+                                listItems(rows, key = { it.rowKey }) cell@{ row ->
+                                    if (row is GroupRow.Heading) {
+                                        ClipGroupHeading(row, Modifier.animateItem(), clipGroupSelect(row.group.items, d)) { toggleFold(row.group.key) }
+                                        return@cell
+                                    }
+                                    val clip = (row as GroupRow.Item).item
                                     ClipRow(
                                         clip, d.openable, ui.selecting, clip.listKey in ui.selected,
                                         highlight = if (flashKey == "c_" + clip.listKey) flashLevel else 0f,
+                                        isNew = isNewClip(clip, ui),
                                         onPreview = { onPreview(clip) }
                                     ) { onTap(clip) }
                                 }
                             }
                         }
                     } else {
-                        // (3.2-F) single solves live in the Clips tab only
-                        val shown = remember(d, ui.footageSort) { sortFootage(d.footage.filter { !it.isSingle }, ui.footageSort, statsById) }
+                        val shown = shownVideos
+                        val rows = videoRows
+                        val vis = visibleVideos                 // (4.0) what is on screen: folded months left out
+                        // (4.0) hold a card, then drag over others to tick them all, as on the Clips tab (owner, 2026-11-26)
+                        fun videoRowAt(pos: Offset): Int? = if (ui.footageGrid) {
+                            footageGridState.layoutInfo.visibleItemsInfo.firstOrNull { info ->
+                                pos.x >= info.offset.x && pos.x < info.offset.x + info.size.width &&
+                                        pos.y >= info.offset.y && pos.y < info.offset.y + info.size.height
+                            }?.index
+                        } else {
+                            footageListState.layoutInfo.visibleItemsInfo.firstOrNull { info ->
+                                pos.y >= info.offset && pos.y < info.offset + info.size
+                            }?.index
+                        }
+                        fun videoIndexAt(pos: Offset): Int? = videoRowAt(pos)?.let { (rows.getOrNull(it) as? GroupRow.Item)?.visibleIndex }
+                        fun videoViewport(): Int =
+                            if (ui.footageGrid) footageGridState.layoutInfo.viewportSize.height else footageListState.layoutInfo.viewportSize.height
+                        fun videoDragOver(to: Int) {
+                            val a = videoDrag.anchor
+                            if (a < 0) return
+                            videoDrag.last = to
+                            val range = (minOf(a, to)..maxOf(a, to)).mapNotNull { vis.getOrNull(it) }
+                                .filter { !AnalysisQueue.isBusy(it.id) }.map { it.id }.toSet()
+                            ui.selectedVideos = if (videoDrag.ticking) videoDrag.baseIds + range else videoDrag.baseIds - range
+                            ui.selectingVideos = ui.selectedVideos.isNotEmpty()
+                        }
+                        fun videoDragStart(i: Int): Boolean {
+                            val f = vis.getOrNull(i) ?: return false
+                            if (ui.selecting) return false
+                            if (AnalysisQueue.isBusy(f.id)) {
+                                message = "\"${f.title}\" is being scanned. Wait, or cancel it in the progress list."
+                                return false
+                            }
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            if (!ui.selectingVideos) {
+                                ui.selectedVideos = emptySet()
+                                ui.selectingVideos = true
+                            }
+                            videoDrag.baseIds = ui.selectedVideos
+                            videoDrag.ticking = f.id !in ui.selectedVideos
+                            videoDrag.anchor = i
+                            videoDragging = true
+                            videoDragOver(i)
+                            return true
+                        }
+                        val videoDragModifier = Modifier.dragToSelect(
+                            key = vis, drag = videoDrag,
+                            indexAt = { videoIndexAt(it) }, viewportHeight = { videoViewport() },
+                            onStart = { videoDragStart(it) }, onOver = { videoDragOver(it) },
+                            onSpeed = { videoAutoScroll = it }, onEnd = { videoDragging = false }
+                        )
+                        LaunchedEffect(videoAutoScroll) {
+                            if (videoAutoScroll != 0f) {
+                                while (true) {
+                                    if (ui.footageGrid) footageGridState.scrollBy(videoAutoScroll) else footageListState.scrollBy(videoAutoScroll)
+                                    val i = videoIndexAt(videoDrag.finger)
+                                    if (i != null && i != videoDrag.last) videoDragOver(i)
+                                    delay(16)
+                                }
+                            }
+                        }
+                        // (the tap Android sends when the finger lifts after a long-press is ignored)
+                        val onVideoTap: (Footage) -> Unit = { f ->
+                            if (!videoDrag.longPressed) {
+                                if (ui.selectingVideos) toggleVideo(f) else openFootage(f, d.openable[f.id] == true)
+                            }
+                        }
                         if (shown.isEmpty()) {
                             InfoNote(
-                                title = "No session videos yet",
-                                text = "Your single solves are in the Clips tab. Import a session to find its solves.",
+                                title = if (ui.footageKind == FootageKind.SINGLES) "No single solves yet" else "No videos yet",
+                                text = if (ui.footageKind == FootageKind.SINGLES) "A video with one solve shows here."
+                                else "Tap Import video. CubeCut finds the solves by itself.",
                                 modifier = Modifier.padding(12.dp)
                             )
                         } else if (ui.footageGrid) {
@@ -1976,26 +2847,42 @@ fun GalleryScreen(ui: GalleryUiState, onOpenEditor: (EditorRequest) -> Unit) {
                                 contentPadding = PaddingValues(bottom = 8.dp),
                                 horizontalArrangement = Arrangement.spacedBy(if (ui.footageColumns >= 5) 4.dp else 8.dp),
                                 verticalArrangement = Arrangement.spacedBy(if (ui.footageColumns >= 5) 4.dp else 8.dp),
-                                modifier = Modifier.fillMaxSize()
+                                userScrollEnabled = !videoDragging,
+                                modifier = Modifier.fillMaxSize().then(videoDragModifier)
                             ) {
-                                gridItems(shown, key = { it.id }) { f ->
+                                gridItems(rows, key = { it.rowKey }, span = { GridItemSpan(if (it is GroupRow.Heading) maxLineSpan else 1) }) cell@{ row ->
+                                    if (row is GroupRow.Heading) {
+                                        VideoGroupHeading(row, Modifier.animateItem(), videoGroupSelect(row.group.items)) { toggleFold(row.group.key) }
+                                        return@cell
+                                    }
+                                    val f = (row as GroupRow.Item).item
                                     FootageCell(
                                         f, statsById[f.id], d.openable[f.id] == true, f.id in ui.hidden, ui.footageColumns, Modifier.animateItem(),
                                         highlight = if (flashKey == "f_${f.id}") flashLevel else 0f,
+                                        selecting = ui.selectingVideos, selected = f.id in ui.selectedVideos,
+                                        hintCount = d.hints[f.id]?.size ?: 0, onHints = { hintsFor = f.id },
                                         onMenu = { footageMenu = f }
-                                    ) { openFootage(f, d.openable[f.id] == true) }
+                                    ) { onVideoTap(f) }
                                 }
                             }
                         } else {
-                            LazyColumn(Modifier.fillMaxSize(), state = footageListState, contentPadding = PaddingValues(bottom = 8.dp)) {
-                                listItems(shown, key = { it.id }) { f ->
+                            LazyColumn(
+                                Modifier.fillMaxSize().then(videoDragModifier), state = footageListState,
+                                contentPadding = PaddingValues(bottom = 8.dp), userScrollEnabled = !videoDragging
+                            ) {
+                                listItems(rows, key = { it.rowKey }) cell@{ row ->
+                                    if (row is GroupRow.Heading) {
+                                        VideoGroupHeading(row, Modifier.animateItem(), videoGroupSelect(row.group.items)) { toggleFold(row.group.key) }
+                                        return@cell
+                                    }
+                                    val f = (row as GroupRow.Item).item
                                     FootageRow(
                                         f, statsById[f.id], d.openable[f.id] == true, f.id in ui.hidden,
                                         highlight = if (flashKey == "f_${f.id}") flashLevel else 0f,
+                                        selecting = ui.selectingVideos, selected = f.id in ui.selectedVideos,
+                                        hintCount = d.hints[f.id]?.size ?: 0, onHints = { hintsFor = f.id },
                                         onMenu = { footageMenu = f }
-                                    ) {
-                                        openFootage(f, d.openable[f.id] == true)
-                                    }
+                                    ) { onVideoTap(f) }
                                 }
                             }
                         }
@@ -2055,7 +2942,31 @@ fun GalleryScreen(ui: GalleryUiState, onOpenEditor: (EditorRequest) -> Unit) {
                 onToggleSelect = { c -> toggleSelect(c, d.openable) },
                 onSingleSaved = { f, stop -> ui.detail = null; showSolve(f.id, stop) },
                 onDeleteVideo = { f -> ui.detail = null; ui.refresh++; confirmTrashFootage = f },
-                onForget = { f -> ui.detail = null; ui.refresh++; forgetting = f }
+                onForget = { f -> ui.detail = null; ui.refresh++; forgetting = f },
+                onSeen = { c ->
+                    if (isNewClip(c, ui)) {
+                        ui.seenKeys = ui.seenKeys + c.listKey
+                        scope.launch(Dispatchers.IO) { try { SessionStore.markCutSeen(context, c.footage.id, c.cut.stopSec) } catch (e: Exception) { } }
+                    }
+                },
+                batchRunning = batchDone >= 0,
+                asksWhileChoosing = ui.detailAsksStart,
+                onSolveDeleted = { c ->
+                    ui.detail = null
+                    // (4.0) the solves after it move up a number, so their ticks ("video:number") move with them; before, a tick
+                    // landed on the solve after the one ticked (reachable from Watch them, which opens clips that need a check)
+                    val prefix = "${c.footage.id}:"
+                    ui.selected = ui.selected.mapNotNull { k ->
+                        val i = if (k.startsWith(prefix)) k.removePrefix(prefix).toIntOrNull() else null
+                        when {
+                            k == c.listKey -> null
+                            i != null && i > c.index -> prefix + (i - 1)
+                            else -> k
+                        }
+                    }.toSet()
+                    ui.refresh++
+                    message = "Deleted: " + c.title
+                }
             )
         }
 
@@ -2066,6 +2977,15 @@ fun GalleryScreen(ui: GalleryUiState, onOpenEditor: (EditorRequest) -> Unit) {
             val skippedN = d.clips.count { it.listKey in ui.selected && !exportable(it, d.openable) }   // (3.1-E) ticked, but only a file is left
             val again = chosen.count { it.exported != null }
             val fresh = chosen.filter { it.exported == null }
+            // (4.0, owner 2026-12-03) competition clips that may start after their solve: one warning here, and Watch them opens them one
+            // by one with the start question (the clips the viewer would ask about: not those that need a check for another reason)
+            val late = chosen.filter { !it.footage.isSingle && it.index >= 0 && !it.needsCheck && mayStartLate(it.cut) }
+            // (4.0, owner 2026-12-04) ticked clips that still need a check (their time or their clip may be wrong): one more line, and
+            // Watch them opens these too; in the viewer each shows its check line with It's fine / Not a solve. A misread competition
+            // time (13.609 read 3.609) is both: flagged, and its clip starts late without the scramble.
+            val flagged = chosen.filter { it.needsCheck }
+            val lateKeys = late.map { it.listKey }.toSet()
+            val toWatch = chosen.filter { it.needsCheck || it.listKey in lateKeys }
             // Nothing exported before: a plain "Export N clips?". Some exported before: the title says so, a note says what exporting
             // again does, and the choices are stacked buttons, the new clips only first.
             AlertDialog(
@@ -2081,6 +3001,20 @@ fun GalleryScreen(ui: GalleryUiState, onOpenEditor: (EditorRequest) -> Unit) {
                 },
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        if (late.isNotEmpty()) {
+                            InfoNote(
+                                kind = NoteKind.CHECK,
+                                text = "${clipsText(late.size, "competition clip")} may start after the solve. " +
+                                        if (late.size == 1) "Best to watch it before exporting." else "Best to watch each one before exporting."
+                            )
+                        }
+                        if (flagged.isNotEmpty()) {
+                            InfoNote(
+                                kind = NoteKind.CHECK,
+                                text = if (flagged.size == 1) "1 clip still needs a check. Its time or its clip may be wrong."
+                                    else "${flagged.size} clips still need a check. Their times or clips may be wrong."
+                            )
+                        }
                         if (again > 0) {
                             InfoNote(
                                 kind = NoteKind.CHECK,
@@ -2110,7 +3044,14 @@ fun GalleryScreen(ui: GalleryUiState, onOpenEditor: (EditorRequest) -> Unit) {
                                 Text(if (fresh.isEmpty()) "Export again" else "Export all ${chosen.size}, $again again")
                             }
                         }
-                        TextButton(onClick = { askExport = false }) { Text("Cancel") }
+                        Row {
+                            if (toWatch.isNotEmpty()) {
+                                TextButton(onClick = { askExport = false; ui.openViewer(toWatch, toWatch.first(), asksStart = true) }) {
+                                    Text(if (toWatch.size == 1) "Watch it" else "Watch them")
+                                }
+                            }
+                            TextButton(onClick = { askExport = false }) { Text("Cancel") }
+                        }
                     }
                 }
             )
@@ -2122,15 +3063,24 @@ fun GalleryScreen(ui: GalleryUiState, onOpenEditor: (EditorRequest) -> Unit) {
             val withFile = ticked.filter { it.exported != null }
             val files = withFile.mapNotNull { it.exported }
             val leavingN = withFile.count { it.exportOnly || it.solveDeleted }   // nothing but the file is left: the clip disappears
+            val lastCopyN = withFile.count { it.exportOnly }                     // (4.0-E) ...and its original video is gone
             val noFileN = ticked.size - withFile.size
             AlertDialog(
                 onDismissRequest = { askDelete = false },
                 title = { Text(if (files.size == 1) "Delete 1 exported file?" else "Delete ${files.size} exported files?") },
                 text = {
                     Column(Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState())) {
+                        if (lastCopyN > 0) {
+                            InfoNote(
+                                kind = NoteKind.PROBLEM,
+                                title = if (lastCopyN == 1) "1 is the last copy of its solve" else "$lastCopyN are the last copy of their solve",
+                                text = "Their original videos are deleted. Restore within about 30 days, then they're gone for good.",
+                                modifier = Modifier.padding(bottom = 10.dp)
+                            )
+                        }
                         EffectLine(Effect.GOES, "${clipsText(files.size, "file")} in Movies/CubeCut ${if (files.size == 1) "goes" else "go"} to the phone's trash")
                         if (leavingN > 0) EffectLine(Effect.GOES, "${clipsText(leavingN, "clip")} ${if (leavingN == 1) "leaves" else "leave"} the Gallery (only the file was left)")
-                        EffectLine(Effect.STAYS, "Solves, cuts and notes stay in CubeCut")
+                        if (leavingN < files.size) EffectLine(Effect.STAYS, "Solves, cuts and notes stay in CubeCut")
                         EffectLine(Effect.UNDO, "Restore from Recently deleted within about 30 days")
                         Spacer(Modifier.height(8.dp))
                         if (noFileN > 0) {
@@ -2178,6 +3128,14 @@ fun GalleryScreen(ui: GalleryUiState, onOpenEditor: (EditorRequest) -> Unit) {
             )
         }
 
+        // ===== (4.0) how to film: by itself on the first launch, then from the i =====
+        if (showGuide || !ui.filmingGuideSeen) {
+            FilmingGuide(onDismiss = {
+                showGuide = false
+                if (!ui.filmingGuideSeen) { ui.filmingGuideSeen = true; ui.save() }
+            })
+        }
+
         // ===== settings =====
         if (showSettings) {
             AlertDialog(
@@ -2197,7 +3155,6 @@ fun GalleryScreen(ui: GalleryUiState, onOpenEditor: (EditorRequest) -> Unit) {
                                 Text(m.label, style = MaterialTheme.typography.bodyMedium)
                             }
                         }
-                        Spacer(Modifier.height(10.dp))
                         TextButton(onClick = { ui.swipeHintSeen = false; ui.save(); showSettings = false }) {
                             Text("Show the \"swipe up for more\" hint again")
                         }
@@ -2219,9 +3176,11 @@ fun GalleryScreen(ui: GalleryUiState, onOpenEditor: (EditorRequest) -> Unit) {
                     Column {
                         Text(
                             "Clips follow the first choice. Ties follow the next one. " +
-                                    "Example: Date, then Solve time = each day's solves, fastest first.",
+                                    "Example: Date, then Solve time = each day's solves, fastest first. Grouped: within each group.",
                             style = MaterialTheme.typography.bodySmall
                         )
+                        // (4.0) groups with a heading each; the sort below orders the clips within each group
+                        GroupPicker(ui.clipGroup) { ui.clipGroup = it; ui.save() }
                         LevelPicker("Sort by", k1, false, true) { pick ->
                             ui.clipKeys = listOfNotNull(pick, k2, k3); ui.save()
                         }
@@ -2265,9 +3224,26 @@ fun GalleryScreen(ui: GalleryUiState, onOpenEditor: (EditorRequest) -> Unit) {
                             }
                             Text("Only clips that need a check", style = MaterialTheme.typography.bodyMedium)
                         }
-                        // (3.2-B) puzzle and type: only the tags some clip has, plus Not tagged
-                        TagFilterSection("Puzzle", d.clips.map { it.puzzle }, PUZZLES, ui.puzzleFilter) { ui.puzzleFilter = it; ui.save() }
-                        TagFilterSection("Type", d.clips.map { it.category }, CATEGORIES, ui.categoryFilter) { ui.categoryFilter = it; ui.save() }
+                        // (4.0-D) clips not opened or exported yet
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .clickable { ui.newOnly = !ui.newOnly; ui.save() },
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides FILTER_CHIP_TOUCH) {
+                                Checkbox(checked = ui.newOnly, onCheckedChange = { ui.newOnly = it; ui.save() })
+                            }
+                            Text("Only new clips", style = MaterialTheme.typography.bodyMedium)
+                        }
+                        // (3.2-B) the event: only the tags some clip has, plus Not tagged
+                        TagFilterSection("Event", d.clips.map { it.puzzle }, EVENTS, ui.puzzleFilter) { ui.puzzleFilter = it; ui.save() }
+                        // (4.0-F) the cube model (your own names), where it was filmed, and the penalty set by hand
+                        TagFilterSection("Cube", d.clips.map { it.cube }, emptyList(), ui.cubeFilter) { ui.cubeFilter = it; ui.save() }
+                        TagFilterSection("Place", d.clips.map { it.place }, PLACES, ui.placeFilter) { ui.placeFilter = it; ui.save() }
+                        FilterChips("Penalty", PenaltyFilter.entries.map { it to it.label }, ui.penaltyFilter) { ui.penaltyFilter = it; ui.save() }
+                        // (4.0) e.g. 10 = every sub-10 (owner, 2026-11-27)
+                        FasterThanField(ui.fasterThan) { ui.fasterThan = it; ui.save() }
                         // (3.2-E) where the clips were shared: every platform, then Not shared yet
                         FilterChips(
                             "Shared on",
@@ -2312,8 +3288,8 @@ fun GalleryScreen(ui: GalleryUiState, onOpenEditor: (EditorRequest) -> Unit) {
                             TextButton(onClick = { ui.hidden = emptySet(); ui.save() }) { Text("All") }
                             TextButton(onClick = { ui.hidden = d.footage.map { it.id }.toSet(); ui.save() }) { Text("None") }
                         }
-                        // (3.2-F) single solves are switched on and off together, so the list stays short
-                        val singles = d.footage.filter { it.isSingle }.map { it.id }
+                        // (3.2-F) single solves are switched on and off together, so the list stays short. (4.0-C) Any video of one solve.
+                        val singles = d.footage.filter { isOneSolve(it, statsById[it.id]) }.map { it.id }
                         if (singles.isNotEmpty()) {
                             val on = singles.any { it !in ui.hidden }
                             Row(
@@ -2324,7 +3300,7 @@ fun GalleryScreen(ui: GalleryUiState, onOpenEditor: (EditorRequest) -> Unit) {
                                 Text("Single solves (${singles.size})", style = MaterialTheme.typography.bodyMedium)
                             }
                         }
-                        for (f in sortFootage(d.footage.filter { !it.isSingle }, FootageSort.NEWEST, statsById)) {
+                        for (f in sortFootage(d.footage.filter { !isOneSolve(it, statsById[it.id]) }, FootageSort.NEWEST, statsById)) {
                             val on = f.id !in ui.hidden
                             Row(
                                 Modifier
@@ -2370,7 +3346,7 @@ fun GalleryScreen(ui: GalleryUiState, onOpenEditor: (EditorRequest) -> Unit) {
                                     (if (canOpenIt) "${st?.solves ?: 0} solves, ${menuFootage.cutCount} cuts saved" else "${st?.solves ?: 0} exported clips") +
                                     (if (st?.best != null) ", best ${st.bestText}" else "") + "\n" +
                                     (if (menuFootage.lastScanMs > 0) "Last scanned ${formatDate(menuFootage.lastScanMs)}" else "Not scanned yet") +
-                                    "\nPuzzle: " + tagLabel(menuFootage.puzzle, menuFootage.category).ifEmpty { "not tagged" } +
+                                    "\nEvent: " + menuFootage.puzzle.ifEmpty { "not tagged" } +
                                     "\nFile: ${menuFootage.displayName}",
                             style = MaterialTheme.typography.bodyMedium
                         )
@@ -2384,13 +3360,19 @@ fun GalleryScreen(ui: GalleryUiState, onOpenEditor: (EditorRequest) -> Unit) {
                         }
                         Spacer(Modifier.height(8.dp))
                         // the Clips tab then shows only this video's clips; the "Video: ..." chip there undoes it
+                        // (4.0-H) the editor is the manual mode: add what CubeCut couldn't read, or clip by hand
+                        if (canOpenIt && !menuFootage.isSingle) {
+                            TextButton(onClick = { footageMenu = null; onOpenEditor(EditorRequest(Uri.parse(menuFootage.uri), null)) }) { Text("Open in editor") }
+                        }
                         TextButton(onClick = {
                             ui.hidden = d.footage.map { it.id }.filter { it != menuFootage.id }.toSet()
                             ui.save()
                             ui.tab = 0
                             footageMenu = null
                         }) { Text("See its clips") }
-                        if (!canOpenIt) {
+                        // (4.0-B) while its scan waits or runs, nothing may change the video under it
+                        val scanning = AnalysisQueue.isBusy(menuFootage.id)
+                        if (!canOpenIt && !scanning) {
                             TextButton(onClick = {
                                 relinkFor = menuFootage
                                 footageMenu = null
@@ -2405,60 +3387,80 @@ fun GalleryScreen(ui: GalleryUiState, onOpenEditor: (EditorRequest) -> Unit) {
                             TextButton(onClick = { footageMenu = null; startTrash(PendingTrash(menuFootage, null, false)) }) { Text("Restore video") }
                         }
                         TextButton(onClick = { renaming = menuFootage; footageMenu = null }) { Text("Rename") }
-                        TextButton(onClick = { tagFootage = menuFootage; footageMenu = null }) { Text("Set puzzle for this video\u2026") }
+                        TextButton(onClick = { tagVideos = listOf(menuFootage); tagVideosAtImport = false; footageMenu = null }) { Text("Set tags for this video\u2026") }
 
                         // the two that remove things: apart, at the bottom, in red (each one warns first)
                         Spacer(Modifier.height(8.dp))
                         HorizontalDivider()
                         Spacer(Modifier.height(10.dp))
-                        if (menuFootage.trashedMs == 0L && canOpenIt) {
-                            DangerButton("Delete video") { footageMenu = null; confirmTrashFootage = menuFootage }
-                            Spacer(Modifier.height(8.dp))
+                        if (scanning) {
+                            InfoNote("Finding solves in this video. Cancel it to delete or forget the video.")
+                            TextButton(onClick = { AnalysisQueue.cancel(menuFootage.id) }) { Text("Cancel Find solves") }
+                        } else {
+                            if (menuFootage.trashedMs == 0L && canOpenIt) {
+                                DangerButton("Delete video") { footageMenu = null; confirmTrashFootage = menuFootage }
+                                Spacer(Modifier.height(8.dp))
+                            }
+                            DangerButton("Forget this session") { forgetting = menuFootage; footageMenu = null }
                         }
-                        DangerButton("Forget this session") { forgetting = menuFootage; footageMenu = null }
                     }
                 },
                 confirmButton = { Button(onClick = { footageMenu = null }) { Text("Close") } }
             )
         }
 
-        // ===== (3.2-B) puzzle tag of the chosen clips =====
+        // ===== (3.2-B) the tags of the chosen clips =====
         if (tagSelection && d != null) {
             val chosen = d.clips.filter { it.listKey in ui.selected && it.index >= 0 }
             val one = chosen.map { it.footage }.distinctBy { it.id }.singleOrNull()
             TagDialog(
-                title = "Set puzzle for ${clipsText(chosen.size, "clip")}",
+                title = "Tags for ${clipsText(chosen.size, "clip")}",
                 // a clip tagged the same as its video counts as following it, so it doesn't make the selection look mixed
                 puzzle = chosen.map { normalizeClipTag(it.cut.puzzle, it.footage.puzzle) }.distinct().singleOrNull(),
-                category = chosen.map { normalizeClipTag(it.cut.category, it.footage.category) }.distinct().singleOrNull(),
+                cube = chosen.map { normalizeClipTag(it.cut.cube, it.footage.cube) }.distinct().singleOrNull(),
                 forClip = true,
                 followPuzzle = one?.puzzle,
-                followCategory = one?.category,
+                followCube = one?.cube,
+                kinds = TagKind.forClips,
+                knownCubes = knownCubes,
+                intro = CLIP_PLACE_NOTE,
                 onDismiss = { tagSelection = false },
                 onDone = { choice -> tagSelection = false; setTagsForSelected(choice, chosen, d) }
             )
         }
 
-        // ===== (3.2-B) puzzle tag of a whole video (Footage menu) =====
-        val taggingFootage = tagFootage
-        if (taggingFootage != null) {
+        // ===== (3.2-B, 4.0-F) the tags of whole videos: the Sessions menu, the ticked sessions, or the import of one video =====
+        val taggingVideos = tagVideos
+        if (taggingVideos != null && taggingVideos.isNotEmpty() && d != null) {
+            fun <T> common(get: (Footage) -> T): T? = taggingVideos.map(get).distinct().singleOrNull()
             TagDialog(
-                title = "Puzzle for this video",
-                puzzle = taggingFootage.puzzle,
-                category = taggingFootage.category,
+                title = when {
+                    tagVideosAtImport -> "Tags for the new video"
+                    taggingVideos.size == 1 -> "Tags for this video"
+                    else -> "Tags for ${taggingVideos.size} videos"
+                },
+                puzzle = common { it.puzzle },
+                cube = common { it.cube },
+                place = common { it.place },
                 forClip = false,
-                intro = "Its clips follow it. Tag odd clips in the Clips tab.",
-                onDismiss = { tagFootage = null },
+                kinds = if (tagVideosAtImport) TagKind.entries.filter { it.askOnImport } else TagKind.entries,
+                knownCubes = knownCubes,
+                intro = if (tagVideosAtImport) "Find solves already runs. Tag it now, or skip and tag it later."
+                else "Their clips follow them. Tag odd clips in the Clips tab.",
+                dismissLabel = if (tagVideosAtImport) "Skip" else "Cancel",
+                onDismiss = { tagVideos = null },
                 onDone = { choice ->
-                    tagFootage = null
+                    tagVideos = null
                     scope.launch {
                         withContext(Dispatchers.IO) {
-                            try {
-                                SessionStore.updateFootageTags(
-                                    context, taggingFootage.id, choice.puzzle ?: taggingFootage.puzzle, choice.category ?: taggingFootage.category
-                                )
-                            } catch (e: Exception) { }
+                            for (f in taggingVideos) {
+                                try {
+                                    SessionStore.updateFootageTags(context, f.id, choice.puzzle ?: f.puzzle)
+                                    SessionStore.updateFootageCubePlace(context, f.id, choice.cube, choice.place)
+                                } catch (e: Exception) { }
+                            }
                         }
+                        if (ui.selectingVideos) exitVideoSelection()
                         ui.refresh++
                     }
                 }
@@ -2594,6 +3596,174 @@ fun GalleryScreen(ui: GalleryUiState, onOpenEditor: (EditorRequest) -> Unit) {
             )
         }
 
+        // ===== (4.0) the Sessions tab's filter: how each video's scan stands =====
+        if (showScanFilter) {
+            AlertDialog(
+                onDismissRequest = { showScanFilter = false },
+                title = { Text("Filter videos") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChips("Scan", ScanFilter.entries.map { it to it.label }, ui.scanFilter) { ui.scanFilter = it; ui.save() }
+                        Text("Not scanned: never scanned, and not waiting for a scan.", style = MaterialTheme.typography.bodySmall)
+                    }
+                },
+                confirmButton = { Button(onClick = { showScanFilter = false }) { Text("Done") } }
+            )
+        }
+
+        // ===== (4.0) Clip settings with nothing ticked: what new videos start with, and maybe every video now =====
+        if (showClipDefaults && d != null) {
+            val vids = d.footage.filter { !it.isSingle }
+            val all = vids.flatMap { f -> d.clipsOf(f.id).filter { it.index >= 0 } }
+            ClipDefaultsDialog(
+                scramble = ui.newScramble, before = ui.newBefore, after = ui.newAfter, videos = vids.size,
+                ownN = all.count { it.cut.beforePad != null || it.cut.afterPad != null || it.cut.includeScramble != it.footage.scrambleAll },
+                exportedN = all.count { it.exported != null },
+                onDismiss = { showClipDefaults = false },
+                onSave = { sc, b, a, applyAll ->
+                    showClipDefaults = false
+                    ui.newScramble = sc
+                    ui.newBefore = b
+                    ui.newAfter = a
+                    ui.save()
+                    if (applyAll) applyClipSettings(ClipSettingsAsk("All videos", vids, emptyList()), ClipSettingsChoice(sc, b.toDouble(), a.toDouble()))
+                    else message = "Saved. Videos you import from now on start like this."
+                }
+            )
+        }
+
+        // ===== (4.0) the scramble and extra time of many clips at once =====
+        val settingsAsk = clipSettingsFor
+        if (settingsAsk != null && d != null) {
+            val affected = settingsAsk.clips + settingsAsk.wholeVideos.flatMap { f -> d.clipsOf(f.id).filter { it.index >= 0 } }
+            val ownN = affected.count { it.cut.beforePad != null || it.cut.afterPad != null || it.cut.includeScramble != it.footage.scrambleAll }
+            val exportedN = affected.count { it.exported != null }
+            val videos = (settingsAsk.wholeVideos + settingsAsk.clips.map { it.footage }).distinctBy { it.id }
+            ClipSettingsDialog(
+                title = settingsAsk.title,
+                scramble = affected.map { it.cut.includeScramble }.distinct().singleOrNull(),
+                before = videos.map { it.beforePad }.distinct().singleOrNull()?.toDouble(),
+                after = videos.map { it.afterPad }.distinct().singleOrNull()?.toDouble(),
+                effects = listOfNotNull(
+                    "${clipsText(affected.size, "clip")} in ${clipsText(videos.size, "video")} change.",
+                    if (ownN > 0) "${clipsText(ownN, "clip")} had ${if (ownN == 1) "its" else "their"} own setting: ${if (ownN == 1) "it gets" else "they get"} these too." else null,
+                    if (exportedN > 0) "${clipsText(exportedN, "clip")} ${if (exportedN == 1) "is" else "are"} exported: export ${if (exportedN == 1) "it" else "them"} again to update the ${if (exportedN == 1) "file" else "files"}." else null
+                ),
+                confirmLabel = "Apply",
+                onDismiss = { clipSettingsFor = null },
+                onDone = { choice -> clipSettingsFor = null; applyClipSettings(settingsAsk, choice) }
+            )
+        }
+
+        // ===== (4.0-G) the places in one video where a solve may be missing =====
+        val hintsVideo = hintsFor?.let { id -> d?.footage?.firstOrNull { it.id == id } }
+        if (hintsVideo != null && d != null) {
+            MissedHintsDialog(
+                title = placesToCheckText(d.hints[hintsVideo.id]?.size ?: 0).replaceFirstChar { it.uppercase() } + ": " + hintsVideo.title,
+                hints = d.hints[hintsVideo.id] ?: emptyList(),
+                onGoThere = { h ->
+                    hintsFor = null
+                    if (AnalysisQueue.isBusy(hintsVideo.id) || d.openable[hintsVideo.id] != true) message = "That video can't be opened right now."
+                    else onOpenEditor(EditorRequest(Uri.parse(hintsVideo.uri), h.seekSec, atHint = true))
+                },
+                onNothing = { h ->
+                    scope.launch {
+                        withContext(Dispatchers.IO) { try { SessionStore.setHintDismissed(context, hintsVideo.id, h, true) } catch (e: Exception) { } }
+                        ui.refresh++
+                    }
+                },
+                onClose = { hintsFor = null }
+            )
+        }
+
+        // ===== (4.0-E) "Delete N videos?": the ticked sessions' original videos, in one trash request (ADR-0008) =====
+        val trashingVideos = askDeleteVideos
+        if (trashingVideos != null && d != null) {
+            val can = trashingVideos.filter { it.trashedMs == 0L && d.openable[it.id] == true }
+            val cannot = trashingVideos.size - can.size
+            val its = can.flatMap { d.clipsOf(it.id) }
+            val exportedN = its.count { it.exported != null }
+            val notExportedN = its.count { it.cut.included && it.exported == null && !it.exportOnly }
+            AlertDialog(
+                onDismissRequest = { askDeleteVideos = null },
+                title = { Text(if (can.size == 1) "Delete 1 original video?" else "Delete ${can.size} original videos?") },
+                text = {
+                    Column(Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState())) {
+                        BulletLines(can.take(VIDEO_LIST_MAX).map { it.title } + (if (can.size > VIDEO_LIST_MAX) listOf("and ${can.size - VIDEO_LIST_MAX} more") else emptyList()))
+                        Spacer(Modifier.height(12.dp))
+                        EffectLine(Effect.GOES, "${clipsText(can.size, "video")} ${if (can.size == 1) "goes" else "go"} to the phone's trash")
+                        if (exportedN > 0) EffectLine(Effect.STAYS, "${clipsText(exportedN, "exported clip")} ${if (exportedN == 1) "stays and keeps" else "stay and keep"} playing")
+                        if (notExportedN > 0) EffectLine(Effect.GOES, "${clipsText(notExportedN, "clip")} not exported ${if (notExportedN == 1) "leaves" else "leave"} the Gallery")
+                        EffectLine(Effect.UNDO, "Restore them within about 30 days. After that they're gone for good.")
+                        Spacer(Modifier.height(8.dp))
+                        if (cannot > 0) {
+                            Text(
+                                "${clipsText(cannot, "ticked video")} ${if (cannot == 1) "is" else "are"} already deleted or missing. Nothing happens to ${if (cannot == 1) "it" else "them"}.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Text("Android asks you to confirm next.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Spacer(Modifier.height(12.dp))
+                        DangerButton(if (can.size == 1) "Delete 1 video" else "Delete ${can.size} videos") {
+                            askDeleteVideos = null
+                            startVideoTrash(can)
+                        }
+                    }
+                },
+                confirmButton = { TextButton(onClick = { askDeleteVideos = null }) { Text("Cancel") } }
+            )
+        }
+
+        // ===== (4.0-E) "Forget N sessions?": CubeCut's records of the ticked videos; the files are untouched =====
+        val forgetMany = forgettingMany
+        if (forgetMany != null && d != null) {
+            val cutsN = forgetMany.sumOf { it.cutCount }
+            val exportedN = forgetMany.sumOf { f -> d.clipsOf(f.id).count { it.exported != null } }
+            AlertDialog(
+                onDismissRequest = { forgettingMany = null },
+                title = { Text(if (forgetMany.size == 1) "Forget 1 session?" else "Forget ${forgetMany.size} sessions?") },
+                text = {
+                    Column(Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState())) {
+                        BulletLines(forgetMany.take(VIDEO_LIST_MAX).map { it.title } + (if (forgetMany.size > VIDEO_LIST_MAX) listOf("and ${forgetMany.size - VIDEO_LIST_MAX} more") else emptyList()))
+                        Spacer(Modifier.height(12.dp))
+                        if (cutsN > 0) EffectLine(Effect.GOES, "${clipsText(cutsN, "saved solve")}, with your fixes and notes")
+                        if (exportedN > 0) EffectLine(Effect.GOES, "${clipsText(exportedN, "exported clip")} ${if (exportedN == 1) "leaves" else "leave"} the Clips list")
+                        EffectLine(Effect.STAYS, "The videos stay on your phone")
+                        if (exportedN > 0) EffectLine(Effect.STAYS, "The exported files stay in Movies/CubeCut")
+                        Spacer(Modifier.height(10.dp))
+                        InfoNote(kind = NoteKind.PROBLEM, title = "Can't be undone", text = "Importing a video again starts from zero.")
+                        Spacer(Modifier.height(12.dp))
+                        DangerButton(if (forgetMany.size == 1) "Forget 1 session" else "Forget ${forgetMany.size} sessions") {
+                            forgettingMany = null
+                            scope.launch {
+                                var failed = 0
+                                withContext(Dispatchers.IO) {
+                                    for (f in forgetMany) {
+                                        try {
+                                            // (the exported files' ids are read first: deleting the session removes their records)
+                                            val exportIds = SessionStore.loadExports(context, f.id).map { it.id }
+                                            SessionStore.delete(context, f)
+                                            ThumbCache.forgetFootage(context, f.id, exportIds)
+                                            withContext(Dispatchers.Main) { AnalysisQueue.forget(f.id) }
+                                        } catch (e: CancellationException) {
+                                            throw e
+                                        } catch (e: Exception) {
+                                            failed++
+                                        }
+                                    }
+                                }
+                                message = "Forgot ${clipsText(forgetMany.size - failed, "session")}." + (if (failed > 0) " $failed couldn't be forgotten." else "")
+                                exitVideoSelection()
+                                ui.refresh++
+                            }
+                        }
+                    }
+                },
+                confirmButton = { TextButton(onClick = { forgettingMany = null }) { Text("Cancel") } }
+            )
+        }
+
         val forgetTarget = forgetting
         if (forgetTarget != null) {
             val its = d?.clipsOf(forgetTarget.id).orEmpty()
@@ -2624,6 +3794,7 @@ fun GalleryScreen(ui: GalleryUiState, onOpenEditor: (EditorRequest) -> Unit) {
                                     val exportIds = SessionStore.loadExports(context, forgetTarget.id).map { it.id }
                                     SessionStore.delete(context, forgetTarget)
                                     ThumbCache.forgetFootage(context, forgetTarget.id, exportIds)
+                                    withContext(Dispatchers.Main) { AnalysisQueue.forget(forgetTarget.id) }
                                     ""
                                 } catch (e: Exception) {
                                     "Couldn't forget \"${forgetTarget.title}\": ${e.message ?: e.javaClass.simpleName}"
@@ -2821,6 +3992,7 @@ private fun SheetAction(
     val fg = if (enabled) content else content.copy(alpha = 0.38f)
     Column(
         modifier
+            .fillMaxHeight()
             .clip(RoundedCornerShape(10.dp))
             .background(if (enabled) background else background.copy(alpha = 0.5f))
             .clickable { if (enabled) onClick() else onDisabledClick() }
@@ -2829,7 +4001,8 @@ private fun SheetAction(
     ) {
         icon(fg)
         Spacer(Modifier.height(4.dp))
-        Text(label, color = fg, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, maxLines = 1)
+        // (4.0) up to two lines: "Delete exported file" (owner, 2026-11-27) doesn't fit a third of the row on one
+        Text(label, color = fg, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, maxLines = 2, textAlign = TextAlign.Center)
     }
 }
 
@@ -2903,6 +4076,62 @@ fun TrashIcon(color: Color, size: Dp) {
         drawPath(body, color, style = Stroke(width = sw, cap = StrokeCap.Round, join = StrokeJoin.Round))
         drawLine(color, Offset(w * 0.42f, h * 0.48f), Offset(w * 0.44f, h * 0.76f), strokeWidth = sw * 0.8f, cap = StrokeCap.Round)
         drawLine(color, Offset(w * 0.58f, h * 0.48f), Offset(w * 0.56f, h * 0.76f), strokeWidth = sw * 0.8f, cap = StrokeCap.Round)
+    }
+}
+
+/**
+ * (4.0) A light blue (tonal) button of the selection bars with its icon before the text: *Set tags…* with [TagIcon], *Clip settings…*
+ * with [GearIcon] (owner, 2026-11-30). [icon] gets the button's text colour, so it greys out with it.
+ */
+@Composable
+private fun SettingButton(text: String, icon: @Composable (Color) -> Unit, enabled: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    FilledTonalButton(
+        onClick = onClick, enabled = enabled, modifier = modifier,
+        contentPadding = PaddingValues(start = 10.dp, end = 12.dp, top = 8.dp, bottom = 8.dp)
+    ) {
+        icon(LocalContentColor.current)
+        Spacer(Modifier.width(6.dp))
+        Text(text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+/**
+ * (4.0) A price tag pointing left, with its hole: "tags" (owner, 2026-11-30: *Set tags…* and the viewer's tag line). Drawn like
+ * [TrashIcon].
+ */
+@Composable
+fun TagIcon(color: Color, size: Dp) {
+    Canvas(Modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val sw = w * 0.09f
+        val tag = Path().apply {
+            moveTo(w * 0.08f, h * 0.50f)
+            lineTo(w * 0.36f, h * 0.20f)
+            lineTo(w * 0.90f, h * 0.20f)
+            lineTo(w * 0.90f, h * 0.80f)
+            lineTo(w * 0.36f, h * 0.80f)
+            close()
+        }
+        drawPath(tag, color, style = Stroke(width = sw, cap = StrokeCap.Round, join = StrokeJoin.Round))
+        drawCircle(color, radius = w * 0.075f, center = Offset(w * 0.38f, h * 0.50f))
+    }
+}
+
+/** (4.0) A gear for the *Clip settings* button, drawn like [TrashIcon] (no icon library): a ring with eight teeth. */
+
+@Composable
+private fun GearIcon(color: Color, size: Dp) {
+    Canvas(Modifier.size(size)) {
+        val w = this.size.width
+        val c = Offset(w / 2f, this.size.height / 2f)
+        drawCircle(color, radius = w * 0.25f, center = c, style = Stroke(width = w * 0.12f))
+        for (i in 0 until 8) {
+            val a = i * Math.PI / 4.0
+            val dx = kotlin.math.cos(a).toFloat()
+            val dy = kotlin.math.sin(a).toFloat()
+            drawLine(color, Offset(c.x + dx * w * 0.29f, c.y + dy * w * 0.29f), Offset(c.x + dx * w * 0.45f, c.y + dy * w * 0.45f), strokeWidth = w * 0.13f)
+        }
     }
 }
 
@@ -3160,7 +4389,11 @@ fun ClipViewer(
     onToggleSelect: (GalleryClip) -> Unit = { },
     onSingleSaved: (Footage, Double) -> Unit = { _, _ -> },   // (3.2-F) a single solve's time or trim was changed: (video, new stop)
     onDeleteVideo: (Footage) -> Unit = { },                    // (3.2-F) a single solve's Delete video (it has no Footage card)
-    onForget: (Footage) -> Unit = { }                          // (3.2-F) a single solve's Forget
+    onForget: (Footage) -> Unit = { },                         // (3.2-F) a single solve's Forget
+    onSeen: (GalleryClip) -> Unit = { },                       // (4.0-D) a clip was shown: its New badge goes
+    batchRunning: Boolean = false,                             // (4.0) a batch export runs: no solve may be deleted meanwhile
+    onSolveDeleted: (GalleryClip) -> Unit = { },               // (4.0) Not a solve: the solve is gone, the viewer closes
+    asksWhileChoosing: Boolean = false                         // (4.0) opened by *Watch them*: the start question is asked while choosing too
 ) {
     if (list.isEmpty()) return
     val context = LocalContext.current
@@ -3210,7 +4443,8 @@ fun ClipViewer(
     val noteDrafts = remember { mutableStateMapOf<String, String>() }
     val noteSaved = remember { mutableStateMapOf<String, String>() }
     val checkedNow = remember { mutableStateMapOf<String, Boolean>() }      // clips marked as checked here (saved at once)
-    val tagOv = remember { mutableStateMapOf<String, Pair<String, String>>() }   // (3.2-B) clips tagged here: their own (puzzle, type)
+    val tagOv = remember { mutableStateMapOf<String, String>() }                 // (3.2-B) clips tagged here: their own event
+    val cubeOv = remember { mutableStateMapOf<String, String>() }                // (4.0-F) ...and their own cube
     val penaltyOv = remember { mutableStateMapOf<String, Pair<Int, Boolean>>() } // (3.2-C) clips given a penalty here: (+2 count, DNF)
     val padOv = remember { mutableStateMapOf<String, Pair<Double?, Double?>>() }  // (3.2-D) clips given their own buffers here (null = follow)
     val sharedOv = remember { mutableStateMapOf<String, List<String>>() }        // (3.2-E) clips whose Shared on was changed here
@@ -3219,7 +4453,7 @@ fun ClipViewer(
     var reexportAsk by remember { mutableStateOf("") }           // (3.2-D) the clip whose buffers changed after its export: "Re-export now?"
     var replaceOld by remember { mutableStateOf<ExportedClip?>(null) }   // (3.2-D) after that re-export: move the old file to the trash?
     var singleEdit by remember { mutableStateOf(false) }         // (3.2-F) the Edit window of a single solve (time and trim)
-    var tagWindow by remember { mutableStateOf(false) }          // (3.2-B) the "Puzzle for this clip" window
+    var tagWindow by remember { mutableStateOf(false) }          // (3.2-B) the "Tags for this clip" window
     var noteVersion by remember { mutableStateOf(0) }
     var overrideVersion by remember { mutableStateOf(0) }
     var controlsVisible by remember { mutableStateOf(false) }
@@ -3228,17 +4462,18 @@ fun ClipViewer(
     var exporting by remember { mutableStateOf(false) }
     var confirmReexport by remember { mutableStateOf(false) }
     var confirmTrash by remember { mutableStateOf(false) }
+    var confirmNotSolve by remember { mutableStateOf(false) }   // (4.0) the warning before Not a solve deletes the solve
     var loadingKey by remember { mutableStateOf("") }            // the clip that was last handed to the player
     var renderedKey by remember { mutableStateOf("") }           // the clip whose first picture the player has drawn
+    val startNo = remember { mutableStateMapOf<String, Boolean>() }   // (4.0) clips answered No to START_QUESTION here (see asksStart)
+    var startAskDue by remember { mutableStateOf(false) }       // ...and whether the clip on screen has played long enough to ask it
+    val padsAt = remember { BringIntoViewRequester() }          // ...the padding in the sheet, for the No answer's Show padding
 
     fun withScramble(c: GalleryClip): Boolean = scrambleOv[c.listKey] ?: c.cut.includeScramble
-    /** (3.2-B) The clip's own (puzzle, type) tags, with a change made here. */
-    fun ownTags(c: GalleryClip): Pair<String, String> = tagOv[c.listKey] ?: (c.cut.puzzle to c.cut.category)
-    /** (3.2-B) The clip's tag as shown and as put into an exported file's name ("" = not tagged). */
-    fun tagTextOf(c: GalleryClip): String {
-        val (p, k) = ownTags(c)
-        return tagLabel(resolveTag(p, c.footage.puzzle), resolveTag(k, c.footage.category))
-    }
+    /** (3.2-B) The clip's own event tag, with a change made here. */
+    fun ownTags(c: GalleryClip): String = tagOv[c.listKey] ?: c.cut.puzzle
+    /** (3.2-B) The clip's event as shown and as put into an exported file's name ("" = not tagged). */
+    fun tagTextOf(c: GalleryClip): String = resolveTag(ownTags(c), c.footage.puzzle)
     fun exportedFor(c: GalleryClip): ExportedClip? = exportedNow[c.listKey] ?: c.exported
     /** (3.2-F) The time the timer showed, with one typed here. */
     fun timeOf(c: GalleryClip): String = timeOv[c.listKey] ?: c.cut.timeText
@@ -3296,6 +4531,29 @@ fun ClipViewer(
     val playsExport = current.exportOnly && current.exported != null          // the video is gone: play the exported file instead
     val editable = sourceOk && !current.exportOnly && current.index >= 0
     val playable = playsExport || editable
+    /**
+     * (4.0, owner 2026-12-03) Ask START_QUESTION over the video? For a solve read from a timer held up at the end, whose cut is where the
+     * time was shown (a timer shown late makes the clip start late), only while its clip leaves the scramble out and until it is answered:
+     * *Yes* marks it as checked (saved, like *It's fine*: a re-scan then leaves it alone), and giving the clip its own padding ends it too.
+     * *No* says how to fix it. Not for a solve that needs a check for another reason, since *Yes* would wave that away as well (the
+     * sheet's ShownLateNote still asks). While clips are being chosen for an export, only when the viewer was opened by *Watch them* of
+     * *Export N clips?* (owner: one warning there, not a card on every clip while ticking); then below the corner's tick and scramble
+     * ([START_ASK_BELOW_TICK]). Which clips: [mayStartLate], with the changes made here.
+     */
+    val asksStart = editable && !footage.isSingle && !current.needsCheck && (selection == null || asksWhileChoosing) &&
+        mayStartLate(
+            current.cut.copy(
+                includeScramble = withScramble(current), beforePad = padsOf(current).first,
+                reviewed = current.cut.reviewed || checkedNow[current.listKey] == true
+            )
+        )
+    LaunchedEffect(current.listKey, renderedKey == current.listKey) {
+        startAskDue = false
+        if (renderedKey == current.listKey) {
+            delay(START_ASK_DELAY_MS)
+            startAskDue = true
+        }
+    }
 
     val window: Pair<Double, Double>? = remember(current.listKey, overrideVersion, allClips, sourceOk) {
         if (editable) clipWindow(current, cutsFor(current)) else null
@@ -3383,11 +4641,13 @@ fun ClipViewer(
     val pictureTap by rememberUpdatedState { side: Int -> onPictureTap(side) }
 
     LaunchedEffect(current.listKey) {
+        onSeen(current)
         exportMessage = ""
         actionHint = ""
         confirmReexport = false
         reexportAsk = ""
         confirmTrash = false
+        confirmNotSolve = false
         tagWindow = false
         taps.pending?.cancel()           // a tap on the clip before must not toggle the controls of this one
         taps.pending = null
@@ -3467,14 +4727,19 @@ fun ClipViewer(
 
     /** (3.2-B) Sets one clip's own tags (saved at once, and marked `edited` like every change to one clip). */
     fun setTags(c: GalleryClip, choice: TagChoice) {
-        val (ownP, ownK) = ownTags(c)
+        val ownCube = cubeOv[c.listKey] ?: c.cut.cube
+        val q = normalizeClipTag(applyTagChoice(ownCube, choice.cube), c.footage.cube)
+        if (q != ownCube) {
+            cubeOv[c.listKey] = q
+            scope.launch { withContext(Dispatchers.IO) { try { SessionStore.updateCutCube(context, c.footage.id, c.cut.stopSec, q) } catch (e: Exception) { } } }
+        }
+        val ownP = ownTags(c)
         val p = normalizeClipTag(applyTagChoice(ownP, choice.puzzle), c.footage.puzzle)
-        val k = normalizeClipTag(applyTagChoice(ownK, choice.category), c.footage.category)
-        if (p == ownP && k == ownK) return
-        tagOv[c.listKey] = p to k
+        if (p == ownP) return
+        tagOv[c.listKey] = p
         scope.launch {
             withContext(Dispatchers.IO) {
-                try { SessionStore.updateCutTags(context, c.footage.id, c.cut.stopSec, p, k) } catch (e: Exception) { }
+                try { SessionStore.updateCutTags(context, c.footage.id, c.cut.stopSec, p) } catch (e: Exception) { }
             }
         }
     }
@@ -3570,10 +4835,11 @@ fun ClipViewer(
                     val records = result.files.map { ef ->
                         ExportedClip(0L, f.id, cut.stopSec, cut.timeText, ef.uri, ef.fileName, max(0.0, cut.stopSec - ef.startSec), now)
                     }
-                    if (records.isNotEmpty()) {
-                        try { SessionStore.recordExports(context, f.id, records) } catch (e: Exception) { }
-                    }
-                    Pair(result, records.firstOrNull())
+                    // keep the record with its saved id: a +2 or a delete in this same visit finds the record by it (with id 0 the
+                    // file was renamed or trashed, but its record still had the old name or said it was there)
+                    val saved = if (records.isEmpty()) records
+                        else try { SessionStore.recordExports(context, f.id, records) } catch (e: Exception) { records }
+                    Pair(result, saved.firstOrNull())
                 } catch (e: Exception) {
                     null
                 }
@@ -3611,14 +4877,7 @@ fun ClipViewer(
                     val playing = page == activePage && playable
                     if (playing) {
                         AndroidView(
-                            factory = { ctx ->
-                                val pv = LayoutInflater.from(ctx).inflate(R.layout.video_player_view, null) as PlayerView
-                                pv.useController = false          // the controls are drawn by CubeCut (PlayerOverlay), not by the player
-                                pv.setShutterBackgroundColor(android.graphics.Color.TRANSPARENT)    // no black cover while the player starts
-                                pv.setKeepContentOnPlayerReset(true)
-                                pv.player = player
-                                pv
-                            },
+                            factory = { ctx -> viewerPlayerView(ctx, player) },
                             modifier = Modifier.fillMaxSize(),
                             // a swipe to another clip removes this view: unhook it from the player, or the player keeps it alive
                             // (and keeps telling it about every event) until the viewer closes
@@ -3774,9 +5033,61 @@ fun ClipViewer(
                     Button(onClick = { setTime(current, draft.trim()) }, enabled = ok) { Text("Save") }
                 }
                 Text(
-                    "Pause on the stopped timer. Penalty, puzzle and trim are in the details (swipe up).",
+                    "Pause on the stopped timer. Penalty, event and trim are in the details (swipe up).",
                     color = Color(0xFFCCCCCC), style = MaterialTheme.typography.labelSmall
                 )
+            }
+        }
+
+        // ===== (4.0) a clip whose start is a guess from when the time was shown: did it start before the solve? (see asksStart) =====
+        AnimatedVisibility(
+            visible = asksStart && startAskDue && sheetP < 0.5f,
+            enter = fadeIn() + slideInVertically { -it / 2 },
+            exit = fadeOut(),
+            modifier = Modifier.align(Alignment.TopCenter)
+        ) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .systemBarsPadding()
+                    .padding(
+                        top = (if (controlsVisible) 56.dp else 8.dp) + (if (selection != null) START_ASK_BELOW_TICK else 0.dp),
+                        start = 10.dp, end = 10.dp
+                    )
+                    .background(Color(0xDD000000), RoundedCornerShape(12.dp))
+                    .padding(12.dp)
+            ) {
+                if (startNo[current.listKey] != true) {
+                    Text(START_QUESTION, color = Color.White, style = MaterialTheme.typography.titleSmall)
+                    Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(onClick = {
+                            val c = current
+                            checkedNow[c.listKey] = true
+                            scope.launch {
+                                withContext(Dispatchers.IO) {
+                                    try {
+                                        SessionStore.markCutReviewed(context, c.footage.id, c.cut.stopSec)
+                                    } catch (e: CancellationException) {
+                                        throw e
+                                    } catch (e: Exception) { }
+                                }
+                            }
+                        }) { Text("Yes") }
+                        OutlinedButton(
+                            onClick = { startNo[current.listKey] = true },
+                            border = BorderStroke(1.dp, Color(0x99FFFFFF))
+                        ) { Text("No", color = Color.White) }
+                    }
+                } else {
+                    Text("Add padding before until the start is in.", color = Color.White, style = MaterialTheme.typography.bodyMedium)
+                    Button(
+                        onClick = {
+                            setSheet(true)
+                            scope.launch { padsAt.bringIntoView() }
+                        },
+                        modifier = Modifier.padding(top = 8.dp)
+                    ) { Text("Show padding") }
+                }
             }
         }
 
@@ -3821,7 +5132,8 @@ fun ClipViewer(
                     // The sheet follows what you do with a clip, top to bottom:
                     //   1. what it is (time, solve, where in the video), and anything that needs you first (missing video, check);
                     //   2. what to do with it (Export / Editor / Delete file) and whether it is exported;
-                    //   3. the solve's result (penalty, puzzle);  4. what the clip file contains (range, scramble, buffers);
+                    //   (4.0) its tags as a button under the title;
+                    //   3. the solve's result (penalty);  4. what the clip file contains (range, scramble, buffers);
                     //   5. your own records (note, Shared on);  6. the video it comes from (and a single solve's Delete / Forget).
                     val exportedFile = exportedFor(current)
                     val (plus2Now, dnfNow) = penaltyOf(current)
@@ -3848,6 +5160,36 @@ fun ClipViewer(
                         )
                     }
                     Text(current.title, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    // (4.0, owner 2026-11-30: the tags were hard to find, down under Solve) the clip's tags right under its title, as a
+                    // button with the tag icon: "3x3 OH · GAN 12 · Competition", or "Add tags". A tap opens the tag window.
+                    if (current.index >= 0) {
+                        val shownTag = tagTextOf(current)
+                        val shownCube = resolveTag(cubeOv[current.listKey] ?: current.cut.cube, current.footage.cube)
+                        val parts = listOf(shownTag, shownCube, current.footage.place).filter { it.isNotEmpty() }
+                        val ink = MaterialTheme.colorScheme.onSecondaryContainer
+                        Row(
+                            Modifier
+                                .padding(top = 6.dp)
+                                .clip(RoundedCornerShape(50))
+                                .background(MaterialTheme.colorScheme.secondaryContainer)
+                                .clickable { tagWindow = true }
+                                .padding(start = 10.dp, end = 12.dp, top = 6.dp, bottom = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            TagIcon(ink, 18.dp)
+                            Spacer(Modifier.width(6.dp))
+                            if (shownTag.isNotEmpty()) {
+                                PuzzleIcon(shownTag, ink, 16.dp)
+                                Spacer(Modifier.width(6.dp))
+                            }
+                            Text(
+                                if (parts.isEmpty()) "Add tags" else parts.joinToString(" \u00B7 "),
+                                color = ink, style = MaterialTheme.typography.labelLarge,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false)
+                            )
+                            Text("  \u203A", color = ink, style = MaterialTheme.typography.labelLarge)
+                        }
+                    }
 
                     // ===== what needs you first: the missing video blocks most buttons, the check asks for a look before exporting =====
                     if (!sourceOk) {
@@ -3861,22 +5203,35 @@ fun ClipViewer(
                         ) { Text("Reconnect video") }
                     }
                     if (current.needsCheck && checkedNow[current.listKey] == true) {
-                        Text("Marked as checked.", style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 6.dp))
+                        CheckedMark(modifier = Modifier.padding(top = 6.dp))
                     } else if (current.needsCheck) {
                         Text(
                             highlightCheck("check: " + current.checkText),
                             style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 6.dp)
                         )
-                        if (editable && !current.cut.reviewed) {
-                            TextButton(onClick = {
-                                val c = current
-                                checkedNow[c.listKey] = true
-                                scope.launch {
-                                    withContext(Dispatchers.IO) {
-                                        try { SessionStore.markCutReviewed(context, c.footage.id, c.cut.stopSec) } catch (e: Exception) { }
+                        // (4.0) a find that needs a check is either fine or no solve at all (owner, 2026-11-27): both answers
+                        // on one line. A single solve has Forget at the bottom instead.
+                        val canFine = editable && !current.cut.reviewed
+                        val canDrop = editable && !single
+                        if (canFine || canDrop) {
+                            Row(Modifier.padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                // the same button as on the editor's cards
+                                if (canFine) ItsFineButton(onClick = {
+                                    val c = current
+                                    checkedNow[c.listKey] = true
+                                    scope.launch {
+                                        withContext(Dispatchers.IO) {
+                                            try { SessionStore.markCutReviewed(context, c.footage.id, c.cut.stopSec) } catch (e: Exception) { }
+                                        }
                                     }
-                                }
-                            }) { Text("It's fine: mark as checked", color = AppColors.check) }
+                                })
+                                if (canDrop) NotASolveButton(onClick = {
+                                    // the scan's list and the exports must not change under a scan or a batch export
+                                    if (AnalysisQueue.isBusy(current.footage.id)) actionHint = "This video is being scanned. Try again when it's done."
+                                    else if (batchRunning || exporting) actionHint = "Clips are being exported. Try again when it's done."
+                                    else confirmNotSolve = true
+                                })
+                            }
                         }
                     } else if (current.cut.note.isNotEmpty()) {
                         Text(current.cut.note, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 4.dp))
@@ -3885,15 +5240,16 @@ fun ClipViewer(
                     // ===== 2. what you can do with this clip: export it, open it in the editor, delete its exported file =====
                     // (all three always show, greyed out when they can't be used, so the row never changes shape)
                     val canDeleteFile = exportedFile != null && exportedFile.trashedMs == 0L
-                    // what a tap on a greyed-out button says (short, and says what to do instead)
+                    // what a tap on a greyed-out button says (short, and says what to do instead); (4.0) a find that is no solve
+                    // at all is deleted in the editor (or with Not a solve when it needs a check), not here (owner, 2026-11-27)
                     val noVideoHint = if (current.solveDeleted) "This solve was deleted in the editor. Only its exported file is left."
                     else if (!sourceOk) "The original video is missing. Tap Reconnect video above to use it again."
-                    else "This clip no longer matches a solve. Open the video in the editor from the Footage tab."
+                    else "This clip no longer matches a solve. Open the video in the editor from the Sessions tab."
                     val noFileHint = if (exportedFile == null && single) "Not exported, so there's no copy to delete. To remove the solve, use Forget below."
-                    else if (exportedFile == null) "Not exported yet, so there's no file to delete.\nWrong solve? Tap Editor to fix or delete it."
+                    else if (exportedFile == null) "Not exported yet, so there's no file to delete.\nNot a real solve? Tap Editor and delete it there."
                     else "This file is already in the phone's trash. Restore it from Recently deleted."
                     Spacer(Modifier.height(12.dp))
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         SheetAction(
                             if (exporting) "Exporting..." else if (exportedFile != null) "Export again" else "Export",
                             MaterialTheme.colorScheme.primary, MaterialTheme.colorScheme.onPrimary,
@@ -3912,7 +5268,7 @@ fun ClipViewer(
                             icon = { c -> EditIcon(c, 22.dp) }
                         ) { if (single) singleEdit = true else scope.launch { flushNotes(); onOpenEditor(current) } }
                         SheetAction(
-                            "Delete file",
+                            "Delete exported file",
                             MaterialTheme.colorScheme.surfaceContainerHighest, AppColors.danger,
                             enabled = canDeleteFile, modifier = Modifier.weight(1f),
                             onDisabledClick = { actionHint = noFileHint },
@@ -3942,21 +5298,11 @@ fun ClipViewer(
                         Text("The original video is gone, so this is the exported file.", style = MaterialTheme.typography.bodySmall)
                     }
 
-                    // ===== 3. the solve: (3.2-B) puzzle tag (its own, or its video's) with its logo, then (3.2-C) the penalty =====
+                    // ===== 3. the solve: (3.2-C) the penalty. (4.0) Its tags moved up, under the title =====
                     if (current.index >= 0) {
                         SheetHeading("Solve")
-                        val shownTag = tagTextOf(current)
-                        val shownPuzzle = resolveTag(ownTags(current).first, current.footage.puzzle)
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            if (shownPuzzle.isNotEmpty()) {
-                                PuzzleIcon(shownPuzzle, MaterialTheme.colorScheme.primary, 30.dp)
-                                Spacer(Modifier.width(10.dp))
-                            }
-                            Text("Puzzle: " + shownTag.ifEmpty { "not tagged" }, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
-                            TextButton(onClick = { tagWindow = true }) { Text("Change") }
-                        }
-                        Spacer(Modifier.height(6.dp))
                         Text("Penalty", style = MaterialTheme.typography.labelLarge)
+
                         PenaltyPicker(plus2Now, dnfNow) { n, dnf -> setPenalty(current, n, dnf) }
                         if (exportedFile != null && exportedFile.trashedMs == 0L) {
                             Text("A penalty renames the exported file to match.", style = MaterialTheme.typography.labelSmall)
@@ -3971,10 +5317,19 @@ fun ClipViewer(
                                 Text("Include the scramble", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
                                 Switch(checked = withScramble(current), onCheckedChange = { setScramble(current, it) })
                             }
-                            // (3.2-D) this clip's own extra time ("buffers" in the code; a single solve has its trim instead)
-                            Text("Extra time", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 4.dp))
-                            val (ownBefore, ownAfter) = padsOf(current)
-                            PadEditor(footage.beforePad.toDouble(), footage.afterPad.toDouble(), ownBefore, ownAfter) { b, a -> setPads(current, b, a) }
+                            // (3.2-D) this clip's own padding ("buffers" in the code; a single solve has its trim instead)
+                            // (4.0) brought into view by the start question's Show padding
+                            Column(Modifier.bringIntoViewRequester(padsAt)) {
+                                PaddingHeading(modifier = Modifier.padding(top = 4.dp))
+                                val (ownBefore, ownAfter) = padsOf(current)
+                                val extra = if (isReadAtTheEnd(current.cut.note)) END_EXTRA_BEFORE else 0.0
+                                if (extra > 0.0 && !withScramble(current)) ShownLateNote(Modifier.padding(vertical = 4.dp))
+                                PadEditor(
+                                    footage.beforePad.toDouble(), footage.afterPad.toDouble(), ownBefore, ownAfter,
+                                    extraBefore = extra,
+                                    roomBefore = roomBefore(current.cut.stopSec, timeOf(current), extra)       // (4.0) "Up to the start of the video"
+                                ) { b, a -> setPads(current, b, a) }
+                            }
                         } else if (wholeFile) {
                             Text("The whole video file is the clip. Tap Edit above to trim it.", style = MaterialTheme.typography.bodySmall)
                         } else {
@@ -4067,14 +5422,18 @@ fun ClipViewer(
         }
 
         if (tagWindow && current.index >= 0) {
-            val (ownP, ownK) = ownTags(current)
+            val ownP = ownTags(current)
             TagDialog(
-                title = "Puzzle for this clip",
+                title = "Tags for this clip",
                 puzzle = ownP,
-                category = ownK,
+                cube = cubeOv[current.listKey] ?: current.cut.cube,
                 forClip = true,
                 followPuzzle = current.footage.puzzle,
-                followCategory = current.footage.category,
+
+                followCube = current.footage.cube,
+                kinds = TagKind.forClips,
+                knownCubes = orderTags(allClips.map { it.cube } + allClips.map { it.footage.cube }, emptyList()),
+                intro = CLIP_PLACE_NOTE,
                 onDismiss = { tagWindow = false },
                 onDone = { choice -> tagWindow = false; setTags(current, choice) }
             )
@@ -4082,20 +5441,86 @@ fun ClipViewer(
 
         val trashTarget = exportedFor(current)
         if (confirmTrash && trashTarget != null) {
+            // (4.0-E) the original video is gone: this file is all that is left of the solve, and the clip leaves the Gallery with it
+            val lastCopy = !sourceOk && current.index >= 0
             AlertDialog(
                 onDismissRequest = { confirmTrash = false },
                 title = { Text("Delete this exported file?") },
                 text = {
-                    BulletLines(
-                        listOf(
-                            "${trashTarget.fileName} (in Movies/CubeCut) goes to the phone's trash and leaves your gallery apps. Android asks you to confirm next.",
-                            "Restore it from Recently deleted within about 30 days. After that it's gone for good.",
-                            "The solve, its cut and your note stay in CubeCut."
+                    Column {
+                        if (lastCopy) {
+                            InfoNote(
+                                kind = NoteKind.PROBLEM,
+                                title = "This is the last copy of this solve",
+                                text = if (footage.trashedMs > 0) "Its original video is in the trash. Restore the video to keep the solve."
+                                else "Its original video is deleted.",
+                                modifier = Modifier.padding(bottom = 10.dp)
+                            )
+                        }
+                        BulletLines(
+                            listOf(
+                                "${trashTarget.fileName} (in Movies/CubeCut) goes to the phone's trash and leaves your gallery apps. Android asks you to confirm next.",
+                                "Restore it from Recently deleted within about 30 days. After that it's gone for good.",
+                                if (lastCopy || current.solveDeleted) "The clip leaves the Gallery." else "The solve, its cut and your note stay in CubeCut."
+                            )
                         )
-                    )
+                        // (4.0) the file isn't the problem when the find is no solve at all (owner, 2026-11-27)
+                        if (!lastCopy && !current.solveDeleted && editable && !footage.isSingle) {
+                            InfoNote(
+                                "Not a real solve? Cancel, tap Editor and delete it there.",
+                                modifier = Modifier.padding(top = 10.dp)
+                            )
+                        }
+                    }
                 },
                 confirmButton = { Button(onClick = { confirmTrash = false; onTrashExport(trashTarget) }) { Text("Delete") } },
                 dismissButton = { TextButton(onClick = { confirmTrash = false }) { Text("Cancel") } }
+            )
+        }
+
+        // ===== (4.0) Not a solve: the solve leaves CubeCut, after this warning (owner, 2026-11-27) =====
+        if (confirmNotSolve && editable && !footage.isSingle) {
+            val doomed = current
+            val file = exportedFor(doomed)
+            AlertDialog(
+                onDismissRequest = { confirmNotSolve = false },
+                title = { Text("Delete this solve?") },
+                text = {
+                    Column(Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState())) {
+                        Text(doomed.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                        Text("at ${formatTime(Math.round(doomed.cut.stopSec * 1000.0))} in the video", style = MaterialTheme.typography.bodySmall)
+                        Spacer(Modifier.height(10.dp))
+                        EffectLine(Effect.GOES, "The solve leaves CubeCut, with its tags, penalty and note")
+                        EffectLine(Effect.STAYS, "The video stays as it is")
+                        if (file != null && file.trashedMs == 0L) {
+                            EffectLine(Effect.STAYS, "Its exported file stays. The Gallery shows it as \"Solve deleted\"")
+                        }
+                        EffectLine(Effect.UNDO, "No Undo. To get it back, use Add a missed solve in the editor")
+                        Spacer(Modifier.height(8.dp))
+                        InfoNote(
+                            kind = NoteKind.CHECK,
+                            text = "Find solves again may find it again.",
+                            modifier = Modifier.padding(bottom = 4.dp)
+                        )
+                        Text(
+                            "The solves after it move up a number.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(Modifier.height(12.dp))
+                        DangerButton("Delete solve") {
+                            confirmNotSolve = false
+                            scope.launch {
+                                flushNotes()
+                                val done = withContext(Dispatchers.IO) {
+                                    try { SessionStore.deleteCut(context, doomed.footage.id, doomed.cut.stopSec); true } catch (e: Exception) { false }
+                                }
+                                if (done) onSolveDeleted(doomed) else actionHint = "Couldn't delete the solve."
+                            }
+                        }
+                    }
+                },
+                confirmButton = { TextButton(onClick = { confirmNotSolve = false }) { Text("Cancel") } }
             )
         }
 
@@ -4125,7 +5550,7 @@ fun ClipViewer(
             )
         }
 
-        // ===== (3.2-D) extra time changed on an exported clip: make the file again? =====
+        // ===== (3.2-D) padding changed on an exported clip: make the file again? =====
         val reexportFile = exportedFor(current)
         if (reexportAsk == current.listKey && reexportFile != null && editable) {
             AlertDialog(
@@ -4134,7 +5559,7 @@ fun ClipViewer(
                 text = {
                     BulletLines(
                         listOf(
-                            "The exported file still has the old extra time.",
+                            "The exported file still has the old padding.",
                             "Re-export makes a new file. Then you choose what happens to the old one."
                         )
                     )
@@ -4154,7 +5579,7 @@ fun ClipViewer(
                     Column(Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState())) {
                         Text(oldFile.fileName, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                         Spacer(Modifier.height(10.dp))
-                        EffectLine(Effect.STAYS, "The new file with the new extra time stays")
+                        EffectLine(Effect.STAYS, "The new file with the new padding stays")
                         EffectLine(Effect.GOES, "The old file goes to the phone's trash")
                         EffectLine(Effect.UNDO, "Restore it from Recently deleted within about 30 days")
                         Spacer(Modifier.height(8.dp))
