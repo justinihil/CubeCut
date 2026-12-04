@@ -12,6 +12,8 @@ Notes on history:
 
 ## [Unreleased]
 
+## [4.0.0] - 2026-12-04
+
 The saved data is upgraded to database v13 on first start.
 
 ### Added
@@ -317,7 +319,9 @@ How solves are found, how digits are read and how clips are calculated did **not
 - Pinch-zoom video.
 - Runs offline with no internet permission.
 
-[Unreleased]: https://github.com/justinihil/CubeCut/compare/v3.2.0...HEAD
+[Unreleased]: https://github.com/justinihil/CubeCut/compare/v4.0.0...HEAD
+[4.0.0]: https://github.com/justinihil/CubeCut/compare/v3.3.0...v4.0.0
+[3.3.0]: https://github.com/justinihil/CubeCut/compare/v3.2.0...v3.3.0
 [3.2.0]: https://github.com/justinihil/CubeCut/compare/v3.1.0...v3.2.0
 [3.1.0]: https://github.com/justinihil/CubeCut/compare/v3.0.1...v3.1.0
 [3.0.1]: https://github.com/justinihil/CubeCut/compare/v3.0.0...v3.0.1

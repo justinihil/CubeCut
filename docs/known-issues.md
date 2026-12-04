@@ -10,6 +10,8 @@ Things that are wrong, fragile or untested today. When one is fixed, remove it f
 | **Thin tests** | `app/src/test`, `ExampleInstrumentedTest` | Unit tests cover the pure functions (`computeClips`, `parseTimeSeconds`, `mergeRescan`, `checkCuts`, the v7 field helpers), and since 3.3-C the finders, readers and scans on drawn pictures. The reference videos are run on the PC only when asked (`ReferenceVideoTest`, not in CI). The SQL (including the v7 and v8 upgrades) and the UI are checked only on the phone. See [app/README § Tests](../app/README.md#tests) |
 | **Find solves estimate is too high** | `estMin` = 0.15 × video length (`MainActivity.kt`); measured 0.09 (csTimer) and 0.11 (QiYi) on the owner's phone | Slower phones need more |
 | **Template leftovers** | `res/values/colors.xml` `black` / `white`; `keepRules/rules.keep` | Harmless |
+| **A Sessions filter that hides every video says "No videos yet"** | Sessions tab, empty state (`Gallery.kt`) | Found on the emulator, 2026-12-04. It should say that nothing matches the filter. Left for 4.0.1 |
+| **Small wording slips** | `Gallery.kt`, `MainActivity.kt` | Found on the emulator, 2026-12-04, left for 4.0.1: plurals ("0 clips from 1 videos", "1 solves", "1 cuts", "Exported 1 of 1 clips", "Restore them" and "Their original videos are deleted" for one); the editor header says "Ready - press Find solves" during a scan and "Saved session: 2 cuts" after a cut is added; the Clips selection subtitle is cut off; list rows don't say *Not scanned* after a cancel; *Filter → Timer not found* keeps a video after a solve is added by hand; the panel says "Check 3" after a hint was dropped; no message after *Back up now*; the batch % once went back (15 → 12) when the panel opened |
 
 ## Limitations by design
 
