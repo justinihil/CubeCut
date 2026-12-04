@@ -4844,10 +4844,11 @@ fun ClipViewer(
                     val records = result.files.map { ef ->
                         ExportedClip(0L, f.id, cut.stopSec, cut.timeText, ef.uri, ef.fileName, max(0.0, cut.stopSec - ef.startSec), now)
                     }
-                    if (records.isNotEmpty()) {
-                        try { SessionStore.recordExports(context, f.id, records) } catch (e: Exception) { }
-                    }
-                    Pair(result, records.firstOrNull())
+                    // keep the record with its saved id: a +2 or a delete in this same visit finds the record by it (with id 0 the
+                    // file was renamed or trashed, but its record still had the old name or said it was there)
+                    val saved = if (records.isEmpty()) records
+                        else try { SessionStore.recordExports(context, f.id, records) } catch (e: Exception) { records }
+                    Pair(result, saved.firstOrNull())
                 } catch (e: Exception) {
                     null
                 }

@@ -84,6 +84,7 @@ The saved data is upgraded to database v13 on first start.
 - **Back from the editor in grid view**, the Sessions tab scrolls to the video and lights it up again (it stayed at the top; the list view worked). The same for the Clips tab's grid, back from a clip.
 - In list view, changing the order or a filter scrolls the list back to the top again, as the grid does.
 - **While the editor's video is scanned, its solves can't be changed:** *Edit*, *It's fine*, *Mark all as checked* and *Undo* are greyed out, like the bin. Before, a change made then was lost when the scan ended.
+- **Export a clip in the viewer, then give it a +2 or delete its file:** the viewer now shows the new file name, and a deleted file no longer shows as exported. Before, this went wrong when both happened in the same visit.
 
 ## [3.3.0] - 2026-11-26
 

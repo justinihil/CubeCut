@@ -704,9 +704,12 @@ object SessionStore {
     /**
      * Remembers the clips an export has just written. A clip exported again replaces the earlier record for the same solve, except
      * a record whose file is in the phone's trash: that one is kept, so the file stays in Recently deleted and can still be restored.
+     * Returns [items] with the ids they were saved under. A screen that keeps a record (the viewer) needs that id: a penalty rename
+     * and a delete find the record by it.
      */
-    fun recordExports(context: Context, footageId: Long, items: List<ExportedClip>) {
+    fun recordExports(context: Context, footageId: Long, items: List<ExportedClip>): List<ExportedClip> {
         val d = db(context)
+        val saved = ArrayList<ExportedClip>()
         d.beginTransaction()
         try {
             for (e in items) {
@@ -722,13 +725,15 @@ object SessionStore {
                 v.put("file_name", e.fileName)
                 v.put("offset_sec", e.offsetSec)
                 v.put("exported_ms", e.exportedMs)
-                d.insert("exports", null, v)
+                val id = d.insert("exports", null, v)
+                saved.add(if (id > 0) ExportedClip(id, footageId, e.stopSec, e.timeText, e.uri, e.fileName, e.offsetSec, e.exportedMs) else e)
                 markSeen(d, footageId, e.stopSec, SAME_SOLVE_SEC)              // (4.0-D) an exported clip isn't new any more
             }
             d.setTransactionSuccessful()
         } finally {
             d.endTransaction()
         }
+        return saved
     }
 
     /** (3.2-C) Remembers the new name of an exported file after CubeCut renamed it (a penalty changed). The link stays `stop_sec`. */
