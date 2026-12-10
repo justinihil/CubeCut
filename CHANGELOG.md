@@ -12,6 +12,9 @@ Notes on history:
 
 ## [Unreleased]
 
+### Fixed
+- Exported clips no longer start with up to a second of pictures stacked at 0:00. Some editors (TikTok Studio) froze on the first picture or flashed the moment before the clip, and the clip's details said 63–65 fps instead of 60. Clips exported before keep the problem: export them again.
+
 ## [4.0.0] - 2026-12-04
 
 The saved data is upgraded to database v13 on first start.
