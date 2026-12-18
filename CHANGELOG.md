@@ -12,6 +12,9 @@ Notes on history:
 
 ## [Unreleased]
 
+### Added
+- **Share** clips with other apps, such as a video editor, TikTok or YouTube: tick clips on the Clips tab and tap **Share**, or tap **Share** in a clip's details. A clip that isn't exported yet is exported first (CubeCut says so). Several clips go in the order you solved them; what happens next is up to the app you pick (some editors put them all on the timeline).
+
 ### Fixed
 - Exported clips no longer start with up to a second of pictures stacked at 0:00. Some editors (TikTok Studio) froze on the first picture or flashed the moment before the clip, and the clip's details said 63–65 fps instead of 60. Clips exported before keep the problem: export them again.
 

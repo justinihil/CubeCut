@@ -62,7 +62,7 @@ Released versions are no longer listed here. The finished v4.0 plan, with every 
 
 The owner's list of 2026-12-18. Phases and open questions are agreed before building.
 - ⬜ **#1 A 3x3 OH logo.** *3x3 OH* shows the 3x3 cube (`logoPuzzle`). The owner wants its own logo: a hand holding a cube, in the spirit of the WCA event icon (drawn for CubeCut, not copied).
-- ⬜ **#2 Share clips.** A clip not yet exported is exported first (the user is told); an exported clip goes straight to Android's share window. Open: several clips at once into a video editor's timeline (Samsung Studio on the owner's S25 Ultra).
+- 🔶 **#2 Share clips.** A clip not yet exported is exported first (the user is told); an exported clip goes straight to Android's share window. **Built 2026-12-18** ([ADR-0022](adr/0022-share-clips-through-android.md)): *Share* on the Clips tab's selection bar (outlined, next to *Export*) and in the viewer's action row; several clips in solve order. Open: whether Samsung Studio and CapCut put several clips on their timeline (owner's phone test). *Shared on* ticked by the app picked: offered, not built.
 - ⬜ **Left from 4.0** ([known-issues](known-issues.md)): the Sessions empty-filter message and the small wording slips.
 
 ---
