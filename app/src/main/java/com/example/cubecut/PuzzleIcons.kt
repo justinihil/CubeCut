@@ -26,8 +26,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Fill
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -42,6 +45,7 @@ import kotlin.math.sin
 // ---------------------------------------------------------------------------------------
 // Small flat puzzle logos, drawn by CubeCut (no image files): one face of each puzzle as separate "stickers" with gaps between
 // them, in one colour. Used next to an event tag in the viewer, on the tag window's event buttons, and on Gallery cards.
+// (4.1) An OH event shows the face held in a hand, a BLD event the face with a blindfold over it (drawn for CubeCut).
 // The shapes are plain geometry in a 0..1 box (puzzleShapes, no Android needed), so a unit test can draw them to a picture.
 // ---------------------------------------------------------------------------------------
 
@@ -53,7 +57,18 @@ sealed class LogoShape {
     class Dot(val x: Float, val y: Float, val r: Float) : LogoShape()
     /** An outlined circle ([width] is the line width). */
     class Ring(val x: Float, val y: Float, val r: Float, val width: Float) : LogoShape()
+    /** (4.1) A filled piece over the face (a hand, a blindfold): drawn last, with a gap of [LOGO_COVER_GAP] cut around it. */
+    class Cover(val points: List<Pair<Float, Float>>) : LogoShape()
 }
+
+/**
+ * (4.1) The gap cut around a [LogoShape.Cover], in the 0..1 box: a little wider than the gaps between stickers, so the hand or the
+ * blindfold reads as lying on the face rather than as one more sticker.
+ */
+const val LOGO_COVER_GAP = 0.045f
+
+/** The margin inside the box around a face. */
+private const val FACE_MARGIN = 0.06f
 
 /** Half the gap between two stickers, in the 0..1 box. Sized for a logo of about 16 to 28 dp. */
 private const val GAP = 0.028f
@@ -122,13 +137,119 @@ private fun splitTriangle(a: Pair<Float, Float>, b: Pair<Float, Float>, c: Pair<
     return out
 }
 
+/** (4.1) An event done with one hand ("3x3 OH", a typed "2x2 OH" or "3x3 one-handed"): its logo holds the face in a hand. */
+private val ONE_HANDED = Regex("\\bOH\\b|(?i:\\bone[- ]handed\\b)")
+
+/** (4.1) An event done blindfolded ("3x3 BLD", a typed "4x4 BLD", "3x3 MBLD", "Multi-BLD"): its logo has a blindfold over the face. */
+private val BLINDFOLDED = Regex("\\b(M?BLD|blindfolded)\\b", RegexOption.IGNORE_CASE)
+
 /**
- * The logo of [event]: of the puzzle it is on (logoPuzzle: "3x3 OH" gives the 3x3's). Relay and a typed name on no known puzzle get a
- * plain cube.
+ * The logo of [event]: the face of the puzzle it is on (logoPuzzle: "3x3 OH" gives the 3x3's; Relay and a typed name on no known
+ * puzzle get a plain cube). (4.1) A one-handed event holds that face in a hand, a blindfolded one puts a blindfold over it.
  */
 fun puzzleShapes(event: String): List<LogoShape> {
     val puzzle = logoPuzzle(event)
-    val m = 0.06f                              // margin inside the box
+    return when {
+        BLINDFOLDED.containsMatchIn(event) -> blindfolded(puzzle)
+        ONE_HANDED.containsMatchIn(event) -> heldInHand(faceShapes(puzzle))
+        else -> faceShapes(puzzle)
+    }
+}
+
+/** [shapes] (in the whole 0..1 box) made [size] big, with their top left corner at ([x0], [y0]). */
+private fun placed(shapes: List<LogoShape>, x0: Float, y0: Float, size: Float): List<LogoShape> {
+    fun pt(p: Pair<Float, Float>) = Pair(x0 + p.first * size, y0 + p.second * size)
+    return shapes.map { s ->
+        when (s) {
+            is LogoShape.Poly -> LogoShape.Poly(s.points.map(::pt))
+            is LogoShape.Dot -> LogoShape.Dot(x0 + s.x * size, y0 + s.y * size, s.r * size)
+            is LogoShape.Ring -> LogoShape.Ring(x0 + s.x * size, y0 + s.y * size, s.r * size, s.width * size)
+            is LogoShape.Cover -> LogoShape.Cover(s.points.map(::pt))
+        }
+    }
+}
+
+/** A stadium from ([ax], [ay]) to ([bx], [by]), [width] wide: a finger, a thumb. */
+private fun stadium(ax: Float, ay: Float, bx: Float, by: Float, width: Float, steps: Int = 8): List<Pair<Float, Float>> {
+    val len = Math.hypot((bx - ax).toDouble(), (by - ay).toDouble()).toFloat()
+    val ux = (bx - ax) / len
+    val uy = (by - ay) / len
+    val r = width / 2f
+    val out = ArrayList<Pair<Float, Float>>()
+    for (end in 0..1) {
+        val (cx, cy, sign) = if (end == 0) Triple(bx, by, 1f) else Triple(ax, ay, -1f)
+        for (k in 0..steps) {
+            val a = PI * k / steps
+            val c = cos(a).toFloat()
+            val sn = sin(a).toFloat()
+            // half a circle around this end, from one side of the stadium to the other
+            out.add(Pair(cx + sign * (-uy * c + ux * sn) * r, cy + sign * (ux * c + uy * sn) * r))
+        }
+    }
+    return out
+}
+
+/** A rectangle with round corners of radius [r]. */
+private fun roundRect(x0: Float, y0: Float, x1: Float, y1: Float, r: Float, steps: Int = 5): List<Pair<Float, Float>> {
+    val out = ArrayList<Pair<Float, Float>>()
+    for ((cx, cy, start) in listOf(Triple(x1 - r, y0 + r, -90.0), Triple(x1 - r, y1 - r, 0.0), Triple(x0 + r, y1 - r, 90.0), Triple(x0 + r, y0 + r, 180.0))) {
+        for (k in 0..steps) {
+            val a = (start + 90.0 * k / steps) * PI / 180.0
+            out.add(Pair(cx + r * cos(a).toFloat(), cy + r * sin(a).toFloat()))
+        }
+    }
+    return out
+}
+
+/**
+ * (4.1) The face held from below: four fingers over its lower part (the middle one highest), the palm under it and the thumb coming
+ * in from the lower left. The face is made smaller and sits up and to the left, so its top rows stay whole.
+ */
+private fun heldInHand(face: List<LogoShape>): List<LogoShape> {
+    val out = ArrayList(placed(face, 0.10f, 0.02f, 0.74f))
+    val fw = 0.115f                                                  // a finger's width
+    val xs = listOf(0.37f, 0.515f, 0.66f, 0.805f)                    // their left sides, index finger first
+    val tips = listOf(0.52f, 0.47f, 0.50f, 0.58f)                    // how high each one reaches
+    for (i in xs.indices) out.add(LogoShape.Cover(stadium(xs[i] + fw / 2, tips[i] + fw / 2, xs[i] + fw / 2, 0.86f, fw)))
+    out.add(LogoShape.Cover(roundRect(0.33f, 0.74f, 0.98f, 0.99f, 0.10f)))           // the palm
+    out.add(LogoShape.Cover(stadium(0.40f, 0.89f, 0.11f, 0.56f, 0.14f)))             // the thumb
+    return out
+}
+
+/**
+ * (4.1) The face with a blindfold across it, its two ends hanging down at the right. On an NxN face the blindfold covers one whole
+ * row (the middle one, or the one above the middle), so no row is cut in half; on any other face it lies across the middle.
+ */
+private fun blindfolded(puzzle: String): List<LogoShape> {
+    val x0 = 0.02f
+    val y0 = 0.13f
+    val size = 0.72f
+    val n = Regex("^([2-7])x\\1$").find(puzzle)?.groupValues?.get(1)?.toInt()
+    val (top, bottom) = if (n != null) {
+        // where row k's stickers are seen to start and end: faceShapes gives the face a margin of FACE_MARGIN and insets each sticker by
+        // its gap plus LOGO_ROUNDING, which the drawn outline (LOGO_ROUNDING wide, not made smaller) gives back
+        val cell = (1f - 2 * FACE_MARGIN) / n
+        val inset = (minOf(GAP, cell * 0.10f) + LOGO_ROUNDING) * size - LOGO_ROUNDING
+        fun rowTop(k: Int) = y0 + (FACE_MARGIN + k * cell) * size + inset
+        fun rowBottom(k: Int) = y0 + (FACE_MARGIN + (k + 1) * cell) * size - inset
+        val row = (n - 1) / 2
+        // the gap cut around the blindfold reaches just short of the rows above and below it, and takes the whole row under it
+        val clear = LOGO_COVER_GAP + 0.002f
+        Pair(if (row > 0) rowBottom(row - 1) + clear else rowTop(row), rowTop(row + 1) - clear)
+    } else {
+        Pair(y0 + size * 0.38f, y0 + size * 0.62f)
+    }
+    val out = ArrayList(placed(faceShapes(puzzle), x0, y0, size))
+    val mid = (top + bottom) / 2f
+    out.add(LogoShape.Cover(listOf(Pair(0f, top), Pair(0.80f, top), Pair(0.80f, bottom), Pair(0f, bottom))))
+    out.add(LogoShape.Cover(listOf(Pair(0.80f, mid - 0.09f), Pair(0.88f, mid - 0.10f), Pair(0.99f, mid + 0.40f), Pair(0.91f, mid + 0.42f))))
+    out.add(LogoShape.Cover(listOf(Pair(0.81f, mid + 0.02f), Pair(0.87f, mid + 0.05f), Pair(0.87f, mid + 0.45f), Pair(0.80f, mid + 0.44f))))
+    return out
+}
+
+/** The flat face of [puzzle] (a name from LOGO_PUZZLES, or "" for a plain cube), filling the 0..1 box. */
+private fun faceShapes(puzzle: String): List<LogoShape> {
+    val m = FACE_MARGIN
     val nxn = Regex("^([2-7])x\\1$").find(puzzle)?.groupValues?.get(1)?.toInt()
     if (nxn != null) {
         val cell = (1f - 2 * m) / nxn
@@ -238,21 +359,38 @@ fun puzzleShapes(event: String): List<LogoShape> {
 fun PuzzleIcon(puzzle: String, color: Color, size: Dp, modifier: Modifier = Modifier) {
     if (puzzle.isEmpty()) return
     val shapes = puzzleShapes(puzzle)
-    Canvas(modifier.size(size)) {
+    val covers = shapes.filterIsInstance<LogoShape.Cover>()
+    // (4.1) a hand or a blindfold cuts a gap out of the face: that needs a layer of its own, or the gap would cut through what's behind
+    val layer = if (covers.isEmpty()) Modifier else Modifier.graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+    Canvas(modifier.size(size).then(layer)) {
         val s = this.size.minDimension
         val round = Stroke(width = s * LOGO_ROUNDING * 2, join = StrokeJoin.Round)    // rounds the stickers' corners a little
+        fun pathOf(points: List<Pair<Float, Float>>) = Path().apply {
+            points.forEachIndexed { i, (x, y) -> if (i == 0) moveTo(x * s, y * s) else lineTo(x * s, y * s) }
+            close()
+        }
         for (shape in shapes) {
             when (shape) {
                 is LogoShape.Poly -> {
-                    val path = Path().apply {
-                        shape.points.forEachIndexed { i, (x, y) -> if (i == 0) moveTo(x * s, y * s) else lineTo(x * s, y * s) }
-                        close()
-                    }
+                    val path = pathOf(shape.points)
                     drawPath(path, color, style = Fill)
                     drawPath(path, color, style = round)
                 }
                 is LogoShape.Dot -> drawCircle(color, shape.r * s, Offset(shape.x * s, shape.y * s))
                 is LogoShape.Ring -> drawCircle(color, shape.r * s, Offset(shape.x * s, shape.y * s), style = Stroke(width = shape.width * s))
+                is LogoShape.Cover -> { }                      // drawn last, below
+            }
+        }
+        if (covers.isNotEmpty()) {
+            val paths = covers.map { pathOf(it.points) }
+            val gap = Stroke(width = s * LOGO_COVER_GAP * 2, join = StrokeJoin.Round)
+            for (path in paths) {
+                drawPath(path, Color.Black, style = Fill, blendMode = BlendMode.Clear)
+                drawPath(path, Color.Black, style = gap, blendMode = BlendMode.Clear)
+            }
+            for (path in paths) {
+                drawPath(path, color, style = Fill)
+                drawPath(path, color, style = round)
             }
         }
     }
