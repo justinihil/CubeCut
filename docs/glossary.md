@@ -6,7 +6,7 @@ Domain words, what they mean in CubeCut, and their names in the code.
 
 | Term (as the UI says it) | Meaning | In code |
 |---|---|---|
-| **Session / video** (*footage* in the code) | One imported raw recording, plus everything saved about it. The Gallery's **Sessions** tab lists them (called *Footage* until 4.0-A, 2026-11-26; the code keeps the old name, [roadmap 4.0-A](roadmap.md)) | `Footage`, table `footage`, `footageId`, `GalleryUiState.tab` 1; "session" in older names (`OpenedSession`, `SessionStore`) |
+| **Session / video** (*footage* in the code) | One imported raw recording, plus everything saved about it. The Gallery's **Sessions** tab lists them (called *Footage* until 4.0-A, 2026-11-26; the code keeps the old name, roadmap 4.0-A, kept in git at tag `v4.0.0`) | `Footage`, table `footage`, `footageId`, `GalleryUiState.tab` 1; "session" in older names (`OpenedSession`, `SessionStore`) |
 | **Solve** | One timed attempt found in the footage | A `CutItem` that is not a left-over |
 | **Cut / stop / first frame** | The first frame on which the stopped timer shows the final time. Everything is measured from it | `CutItem.stopSec`, `cuts.stop_sec`, `FoundSolve.stopSec` |
 | **Time** | The solve time as displayed, e.g. `11.263` or `1:02.34` | `timeText`; seconds via `parseTimeSeconds` |
