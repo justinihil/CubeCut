@@ -27,9 +27,13 @@ package com.example.cubecut
 // A name from "Other" is stored as typed (cleaned by cleanTag), so any event fits without a schema change.
 // ---------------------------------------------------------------------------------------
 
-/** (4.0) The events offered as buttons, in this order (owner, 2026-11-30). Anything else is "Other" with a typed name. */
+/**
+ * (4.0) The events offered as buttons, in this order (owner, 2026-11-30). Anything else is "Other" with a typed name. (4.1, owner
+ * 2026-12-18) Every WCA event is a button: 3x3 MBLD, 3x3 FMC, 4x4 BLD and 5x5 BLD joined, each next to its puzzle. A name typed
+ * before exactly so ("4x4 BLD") is that button now; one typed in other capitals ("4x4 bld") stays as it was saved.
+ */
 val EVENTS = listOf(
-    "3x3", "3x3 OH", "3x3 BLD", "2x2", "4x4", "5x5", "6x6", "7x7",
+    "3x3", "3x3 OH", "3x3 BLD", "3x3 MBLD", "3x3 FMC", "2x2", "4x4", "4x4 BLD", "5x5", "5x5 BLD", "6x6", "7x7",
     "Megaminx", "Pyraminx", "Skewb", "Square-1", "Clock", "FTO", "Relay", "PLL attack"
 )
 

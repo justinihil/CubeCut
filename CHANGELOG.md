@@ -13,6 +13,7 @@ Notes on history:
 ## [Unreleased]
 
 ### Added
+- **Every WCA event** is in the event list: **3x3 MBLD**, **3x3 FMC**, **4x4 BLD** and **5x5 BLD** joined, each next to its puzzle. A name you typed before exactly the same way becomes that button.
 - **New logos for 3x3 OH and 3x3 BLD:** OH shows the cube held in a hand, BLD the cube with a blindfold over it. An event you type gets them too, such as *4x4 BLD*, *5x5 BLD* or *3x3 MBLD*.
 - **Share** clips with other apps, such as a video editor, TikTok or YouTube: tick clips on the Clips tab and tap **Share**, or tap **Share** in a clip's details. A clip that isn't exported yet is exported first (CubeCut says so). Several clips go in the order you solved them; what happens next is up to the app you pick (some editors put them all on the timeline).
 
