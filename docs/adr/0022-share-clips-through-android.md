@@ -23,4 +23,4 @@ The owner wanted a way to share clips (4.1), also several at once into a video e
 - **Share the original video with the clip's times:** no app takes a time range with a shared video.
 - **A temporary file per share (cache + `FileProvider`):** a second copy of each clip, deleted at some point CubeCut can't see; the export is the copy the user already knows.
 - **Open Samsung Studio directly:** no documented intent; it would break with any update, and only on Samsung phones.
-- **Tick *Shared on* by itself from the app picked:** offered to the owner as optional, not built.
+- **Tick *Shared on* by itself from the app picked:** offered to the owner as optional, not built. On 2026-12-20 the owner chose setting *Shared on* by hand for ticked clips (*Set tags…*) instead: picking TikTok in the share window doesn't mean the clip was posted, and editors aren't platforms.

@@ -1774,6 +1774,7 @@ fun GalleryScreen(ui: GalleryUiState, onOpenEditor: (EditorRequest) -> Unit) {
      * (3.2-B) Tags the chosen clips ([chosen]: only clips that still have a cut). Like the scramble switch: a video whose clips are all
      * ticked takes the tag as a video setting, so its clips follow it again and are not marked `edited` (only those that had their
      * own tag are rewritten). A video only partly ticked is tagged clip by clip, and those clips are `edited`, so a re-scan keeps them.
+     * (4.1) *Shared on* has no video setting: each clip whose platforms the window changed is written and `edited`, as in the viewer.
      */
     fun setTagsForSelected(choice: TagChoice, chosen: List<GalleryClip>, loaded: GalleryData) {
         val wholeVideos = chosen.groupBy { it.footage.id }.filter { (id, group) ->
@@ -1794,6 +1795,8 @@ fun GalleryScreen(ui: GalleryUiState, onOpenEditor: (EditorRequest) -> Unit) {
                     // (4.0-F) the cube, the same way
                     val q = if (whole) resetOwnTag(c.cut.cube, choice.cube) else normalizeClipTag(applyTagChoice(c.cut.cube, choice.cube), c.footage.cube)
                     if (q != c.cut.cube) try { SessionStore.updateCutCube(context, c.footage.id, c.cut.stopSec, q) } catch (e: Exception) { }
+                    val s = applySharedChoice(c.sharedList, choice.shared)
+                    if (s != c.sharedList) try { SessionStore.updateCutSharedOn(context, c.footage.id, c.cut.stopSec, s) } catch (e: Exception) { }
                     if (p == c.cut.puzzle) continue
                     try { SessionStore.updateCutTags(context, c.footage.id, c.cut.stopSec, p) } catch (e: Exception) { }
                 }
@@ -3531,6 +3534,7 @@ fun GalleryScreen(ui: GalleryUiState, onOpenEditor: (EditorRequest) -> Unit) {
                 kinds = TagKind.forClips,
                 knownCubes = knownCubes,
                 intro = CLIP_PLACE_NOTE,
+                shared = chosen.map { it.sharedList },      // (4.1) Shared on for all the ticked clips at once
                 onDismiss = { tagSelection = false },
                 onDone = { choice -> tagSelection = false; setTagsForSelected(choice, chosen, d) }
             )

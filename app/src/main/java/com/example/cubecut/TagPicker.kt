@@ -36,6 +36,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -47,13 +48,15 @@ import androidx.compose.ui.unit.dp
 // (3.2-B) The window that sets the event tag (4.0: was a puzzle and a type). Used for a whole video (the editor's Setup box, the import question, the
 // Gallery's Sessions menu) and for clips (a Gallery selection, the viewer sheet). The stored values are explained in Tags.kt.
 // (4.0-F) It shows the kinds it is given (TagKind): also the cube model (your own list) and, for videos, the place.
+// (4.1) For the Clips tab's ticked clips it also has the Shared on platforms.
 // ---------------------------------------------------------------------------------------
 
 /**
  * What a tag window chose, as stored values (see Tags.kt). null = leave each clip or video as it is (when they were mixed, or the
- * window didn't show that kind). [puzzle] is the event (stored in the `puzzle` columns, see Tags.kt).
+ * window didn't show that kind). [puzzle] is the event (stored in the `puzzle` columns, see Tags.kt). (4.1) [shared]: the *Shared on*
+ * platforms the window changed, true = on for all of them, false = off for all; one not in it stays as each clip had it (applySharedChoice).
  */
-class TagChoice(val puzzle: String?, val cube: String? = null, val place: String? = null)
+class TagChoice(val puzzle: String?, val cube: String? = null, val place: String? = null, val shared: Map<String, Boolean> = emptyMap())
 
 // the buttons that are not a name (a name is stored as it is)
 private const val PICK_FOLLOW = "\u0001follow"
@@ -101,16 +104,18 @@ private class TagSection(given: String?, val known: List<String>, val forClip: B
  * out clearly: Material's default chosen colour is a grey that is hard to tell from the window behind it.
  */
 @Composable
-private fun TagChip(label: String, selected: Boolean, logo: String = "", onClick: () -> Unit) {
+private fun TagChip(label: String, selected: Boolean, logo: String = "", mixed: Boolean = false, onClick: () -> Unit) {
     val blue = MaterialTheme.colorScheme.primary
     FilterChip(
         selected = selected,
         onClick = onClick,
         label = { Text(label, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal) },
-        // an event button shows its puzzle's logo (the solid blue already marks the chosen one); other buttons get a tick when chosen
+        // an event button shows its puzzle's logo (the solid blue already marks the chosen one); other buttons get a tick when chosen.
+        // (4.1) A Shared on platform only some of the clips have gets a dash and a blue outline
         leadingIcon = if (logo.isNotEmpty()) ({
             PuzzleIcon(logo, if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary, 18.dp)
-        }) else if (selected) ({ Text("✓", fontWeight = FontWeight.Bold) }) else null,
+        }) else if (selected) ({ Text("✓", fontWeight = FontWeight.Bold) })
+        else if (mixed) ({ Text("–", fontWeight = FontWeight.Bold, color = blue) }) else null,
         colors = FilterChipDefaults.filterChipColors(
             selectedContainerColor = blue,
             selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
@@ -118,7 +123,7 @@ private fun TagChip(label: String, selected: Boolean, logo: String = "", onClick
         ),
         border = FilterChipDefaults.filterChipBorder(
             enabled = true, selected = selected,
-            borderColor = MaterialTheme.colorScheme.outline, selectedBorderColor = blue
+            borderColor = if (mixed) blue else MaterialTheme.colorScheme.outline, selectedBorderColor = blue
         )
     )
 }
@@ -129,6 +134,9 @@ private fun TagChip(label: String, selected: Boolean, logo: String = "", onClick
  * [followPuzzle]: the clips' video's event (null = clips from several videos). The video's tag is shown as chosen
  * for a clip that follows it, and choosing it makes the clip follow it again.
  * [intro]: one short line at the top. [dismissLabel]: "Cancel", or "Decide later" for the import question.
+ * (4.1) [shared]: each ticked clip's *Shared on*, for the Clips tab's selection: the window then also has the platforms (owner,
+ * 2026-12-20: Share sends several clips at once, so marking them one by one in the viewer was slow). null = not shown: the viewer has
+ * its own chips. A platform only some clips have is mixed (–); a tap sets it on all, again off all, again back to mixed.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -144,6 +152,7 @@ fun TagDialog(
     followCube: String? = "",
     kinds: List<TagKind> = listOf(TagKind.EVENT),
     knownCubes: List<String> = emptyList(),
+    shared: List<List<String>>? = null,
     onDismiss: () -> Unit,
     onDone: (TagChoice) -> Unit
 ) {
@@ -155,6 +164,18 @@ fun TagDialog(
             TagKind.CUBE to TagSection(cube, knownCubes, forClip, followCube),
             TagKind.PLACE to TagSection(place, PLACES, false, "", typed = false)
         )
+    }
+    // (4.1) the Shared on platforms this window changed (see [shared]); one not in here stays as each clip has it
+    val sharedChanges = remember { mutableStateMapOf<String, Boolean>() }
+    fun sharedState(p: String): Boolean? = sharedChanges[p] ?: sharedOnAll(shared.orEmpty(), p)
+    fun tapShared(p: String) {
+        val start = sharedOnAll(shared.orEmpty(), p)
+        val next = when (sharedState(p)) {
+            null -> true
+            true -> false
+            false -> if (start == null) null else true
+        }
+        if (next == null || next == start) sharedChanges.remove(p) else sharedChanges[p] = next
     }
 
     @Composable
@@ -201,12 +222,25 @@ fun TagDialog(
                     }
                     Section(kind, sections.getValue(kind), follow)
                 }
+                if (shared != null) {
+                    Spacer(Modifier.height(12.dp))
+                    Text("Shared on", style = MaterialTheme.typography.labelLarge)
+                    if (SOCIAL_PLATFORMS.any { sharedState(it) == null }) {
+                        Text("– = only some of them. Tap for all, again for none.", style = MaterialTheme.typography.bodySmall)
+                    }
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        for (p in SOCIAL_PLATFORMS) {
+                            val state = sharedState(p)
+                            TagChip(p, state == true, mixed = state == null) { tapShared(p) }
+                        }
+                    }
+                }
             }
         },
         confirmButton = {
             fun value(k: TagKind) = if (k in shown) sections.getValue(k).result() else null
             Button(
-                onClick = { onDone(TagChoice(value(TagKind.EVENT), value(TagKind.CUBE), value(TagKind.PLACE))) },
+                onClick = { onDone(TagChoice(value(TagKind.EVENT), value(TagKind.CUBE), value(TagKind.PLACE), sharedChanges.toMap())) },
                 enabled = shown.none { sections.getValue(it).missingName }
             ) { Text("Done") }
         },
