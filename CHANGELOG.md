@@ -20,6 +20,12 @@ Notes on history:
 
 ### Fixed
 - Exported clips no longer start with up to a second of pictures stacked at 0:00. Some editors (TikTok Studio) froze on the first picture or flashed the moment before the clip, and the clip's details said 63–65 fps instead of 60. Clips exported before keep the problem: export them again.
+- The Sessions tab says *No videos match the filter* when the filter hides them all, not *No videos yet*.
+- *Filter → Timer not found* no longer lists a video once you added a solve by hand, and the session list says *not scanned* after a cancelled scan.
+- *Back up now*, *Restore* and *Reconnect* show how they ended in their own window.
+- The progress list's **Check** button counts only the places left to check, and its percentage no longer goes back.
+- The editor's top line no longer says *press Find solves* during a scan, or an old number of cuts after you add or delete one.
+- Counts of one read right ("1 solve", not "1 solves"), and the hint while ticking clips is no longer cut off.
 
 ## [4.0.0] - 2026-12-04
 

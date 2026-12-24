@@ -344,7 +344,7 @@ fun scanFilterMatches(filter: ScanFilter, f: Footage, job: ScanJob?, hints: Int,
     return when (filter) {
         ScanFilter.ANY -> true
         ScanFilter.NOT_SCANNED -> !f.isSingle && f.lastScanMs == 0L && state?.isActive != true && !noTimer
-        ScanFilter.NO_TIMER -> noTimer
+        ScanFilter.NO_TIMER -> noTimer && f.cutCount == 0      // (4.1) like the badge: solves added by hand settle it
         ScanFilter.TO_CHECK -> hints > 0 || checks > 0
     }
 }
@@ -1148,7 +1148,7 @@ private fun FootageCell(
             Modifier.align(Alignment.TopEnd).padding(if (columns >= 5) 3.dp else 6.dp),
             horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            Badge("${stats?.solves ?: 0} " + (if (openable) "solves" else "exported"), Color(0xCC000000))
+            Badge(if (openable) clipsText(stats?.solves ?: 0, "solve") else "${stats?.solves ?: 0} exported", Color(0xCC000000))
             // the video's event logo, under the count (not on the smallest cells)
             if (columns <= 4) PuzzleBadge(f.puzzle, if (columns >= 4) 20.dp else 24.dp)
         }
@@ -1220,12 +1220,12 @@ private fun FootageRow(
         Column(Modifier.weight(1f)) {
             Text(f.title, style = MaterialTheme.typography.bodyLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
             Text(
-                formatDate(dateOf(f)) + "  |  " + formatTime(f.durationMs) + "  |  ${stats?.solves ?: 0} " + (if (openable) "solves" else "exported") +
+                formatDate(dateOf(f)) + "  |  " + formatTime(f.durationMs) + "  |  " + (if (openable) clipsText(stats?.solves ?: 0, "solve") else "${stats?.solves ?: 0} exported") +
                         f.puzzle.let { if (it.isEmpty()) "" else "  |  $it" } +
                         (if (stats?.best != null) "  |  best ${stats.bestText}" else "") +
                         (if ((stats?.check ?: 0) > 0) "  |  ${stats?.check} to check" else "") +
                         (if (f.trashedMs > 0) "  |  in trash" else if (!openable) "  |  video deleted" else "") +
-                        (scanBadgeText(f)?.let { "  |  " + it.first.lowercase() } ?: "") +
+                        (scanBadgeText(f)?.let { "  |  " + it.first.lowercase() } ?: if (f.lastScanMs == 0L && f.cutCount == 0) "  |  not scanned" else "") +
                         (if (hidden) "  |  not shown in Clips" else ""),
                 style = MaterialTheme.typography.bodySmall,
                 maxLines = 2
@@ -1675,7 +1675,7 @@ fun GalleryScreen(ui: GalleryUiState, onOpenEditor: (EditorRequest) -> Unit) {
                 }
                 batchDone = before + group.size
             }
-            message = "Exported $made of ${items.size} clips to Movies/CubeCut." +
+            message = "Exported $made of ${clipsText(items.size, "clip")} to Movies/CubeCut." +
                     (if (skipped > 0) " $skipped had no clip (too close to the solve before)." else "") +
                     (if (problems.isNotEmpty()) " Problems: " + problems.take(3).joinToString("; ") + (if (problems.size > 3) " ..." else "") else "")
             batchDone = -1
@@ -2333,7 +2333,7 @@ fun GalleryScreen(ui: GalleryUiState, onOpenEditor: (EditorRequest) -> Unit) {
                                 maxLines = 1, overflow = TextOverflow.Ellipsis
                             )
                         } else {
-                            Text("Tap or hold and drag to tick, arrows to watch", style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text("Tap, or hold and drag", style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         }
                     }
                     TextButton(onClick = { ui.selected = if (allOn) ui.selected - pickable else ui.selected + pickable }) {
@@ -2466,7 +2466,7 @@ fun GalleryScreen(ui: GalleryUiState, onOpenEditor: (EditorRequest) -> Unit) {
                 Column(Modifier.weight(1f)) {
                     Text("CubeCut", style = MaterialTheme.typography.titleLarge)
                     Text(
-                        if (d == null) "Loading..." else "${d.clips.size} clips from ${d.footage.size} videos",
+                        if (d == null) "Loading..." else "${clipsText(d.clips.size, "clip")} from ${clipsText(d.footage.size, "video")}",
                         style = MaterialTheme.typography.bodySmall
                     )
                 }
@@ -2517,6 +2517,8 @@ fun GalleryScreen(ui: GalleryUiState, onOpenEditor: (EditorRequest) -> Unit) {
                 onChoose = { job -> asking = job },
                 onHints = { job -> hintsFor = job.footageId },
                 onAgain = { job -> AnalysisQueue.again(context, job, null) },
+                // (4.1) the places still to check, not what the scan first found; until the Gallery has loaded, what the scan found
+                placesOf = { job -> if (d == null) job.outcome?.maybeMissed ?: 0 else d.hints[job.footageId]?.size ?: 0 },
                 modifier = Modifier.padding(bottom = 4.dp)
             )
 
@@ -2877,9 +2879,15 @@ fun GalleryScreen(ui: GalleryUiState, onOpenEditor: (EditorRequest) -> Unit) {
                             }
                         }
                         if (shown.isEmpty()) {
+                            // (4.1) videos are there but the filter or the switch hides them all: say that, not "No videos yet"
+                            val filtered = ui.scanFilter != ScanFilter.ANY && d.footage.isNotEmpty()
                             InfoNote(
-                                title = if (ui.footageKind == FootageKind.SINGLES) "No single solves yet" else "No videos yet",
-                                text = if (ui.footageKind == FootageKind.SINGLES) "A video with one solve shows here."
+                                title = if (filtered) "No videos match the filter"
+                                else if (ui.footageKind == FootageKind.SINGLES) "No single solves yet"
+                                else if (d.footage.isNotEmpty()) "No sessions yet" else "No videos yet",
+                                text = if (filtered) "Tap \"Scan: ${ui.scanFilter.label}\" above to remove it."
+                                else if (ui.footageKind == FootageKind.SINGLES) "A video with one solve shows here."
+                                else if (d.footage.isNotEmpty()) "Your videos are all single solves. Tap All to see them."
                                 else "Tap Import video. CubeCut finds the solves by itself.",
                                 modifier = Modifier.padding(12.dp)
                             )
@@ -3184,7 +3192,8 @@ fun GalleryScreen(ui: GalleryUiState, onOpenEditor: (EditorRequest) -> Unit) {
                             InfoNote(
                                 kind = NoteKind.PROBLEM,
                                 title = if (lastCopyN == 1) "1 is the last copy of its solve" else "$lastCopyN are the last copy of their solve",
-                                text = "Their original videos are deleted. Restore within about 30 days, then they're gone for good.",
+                                text = if (lastCopyN == 1) "Its original video is deleted. Restore within about 30 days, then it's gone for good."
+                                else "Their original videos are deleted. Restore within about 30 days, then they're gone for good.",
                                 modifier = Modifier.padding(bottom = 10.dp)
                             )
                         }
@@ -3453,7 +3462,7 @@ fun GalleryScreen(ui: GalleryUiState, onOpenEditor: (EditorRequest) -> Unit) {
                     Column(Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState())) {
                         Text(
                             formatDate(dateOf(menuFootage)) + "  |  " + formatTime(menuFootage.durationMs) + "\n" +
-                                    (if (canOpenIt) "${st?.solves ?: 0} solves, ${menuFootage.cutCount} cuts saved" else "${st?.solves ?: 0} exported clips") +
+                                    (if (canOpenIt) "${clipsText(st?.solves ?: 0, "solve")}, ${clipsText(menuFootage.cutCount, "cut")} saved" else clipsText(st?.solves ?: 0, "exported clip")) +
                                     (if (st?.best != null) ", best ${st.bestText}" else "") + "\n" +
                                     (if (menuFootage.lastScanMs > 0) "Last scanned ${formatDate(menuFootage.lastScanMs)}" else "Not scanned yet") +
                                     "\nEvent: " + menuFootage.puzzle.ifEmpty { "not tagged" } +
@@ -3805,7 +3814,8 @@ fun GalleryScreen(ui: GalleryUiState, onOpenEditor: (EditorRequest) -> Unit) {
                         EffectLine(Effect.GOES, "${clipsText(can.size, "video")} ${if (can.size == 1) "goes" else "go"} to the phone's trash")
                         if (exportedN > 0) EffectLine(Effect.STAYS, "${clipsText(exportedN, "exported clip")} ${if (exportedN == 1) "stays and keeps" else "stay and keep"} playing")
                         if (notExportedN > 0) EffectLine(Effect.GOES, "${clipsText(notExportedN, "clip")} not exported ${if (notExportedN == 1) "leaves" else "leave"} the Gallery")
-                        EffectLine(Effect.UNDO, "Restore them within about 30 days. After that they're gone for good.")
+                        EffectLine(Effect.UNDO, if (can.size == 1) "Restore it within about 30 days. After that it's gone for good."
+                        else "Restore them within about 30 days. After that they're gone for good.")
                         Spacer(Modifier.height(8.dp))
                         if (cannot > 0) {
                             Text(
@@ -4089,7 +4099,7 @@ fun EffectLine(effect: Effect, text: String) {
 }
 
 /** "1 exported clip", "5 exported clips" */
-private fun clipsText(n: Int, thing: String): String = if (n == 1) "1 $thing" else "$n ${thing}s"
+fun clipsText(n: Int, thing: String): String = if (n == 1) "1 $thing" else "$n ${thing}s"
 
 /**
  * One button of the action row in a clip's details: an icon above a short label. Greyed out when [enabled] is false, so the row always
