@@ -12,8 +12,22 @@ Notes on history:
 
 ## [Unreleased]
 
+## [4.1.0] - 2026-12-25
+
+### Added
+- **Every WCA event** is in the event list: **3x3 MBLD**, **3x3 FMC**, **4x4 BLD** and **5x5 BLD** joined, each next to its puzzle. A name you typed before exactly the same way becomes that button.
+- **New logos:** 3x3 OH shows the cube lying on a hand, the BLD events the cube with a sleep mask over its middle, 3x3 MBLD two cubes under one mask, 3x3 FMC a cube with a pencil, PLL attack a cube with a sword across it, and FTO now looks like the puzzle (four faces of nine triangles). An event you type gets them too, such as *2x2 OH*, *6x6 BLD* or *Multi-BLD*.
+- **Share** clips with other apps, such as a video editor, TikTok or YouTube: tick clips on the Clips tab and tap **Share**, or tap **Share** in a clip's details. A clip that isn't exported yet is exported first (CubeCut says so). Several clips go in the order you solved them; what happens next is up to the app you pick (some editors put them all on the timeline).
+- **Shared on for many clips at once:** tick clips on the Clips tab, tap **Set tags…**, then tap the platforms. A platform only some of them have shows a dash: a tap sets it on all of them, another takes it off all of them.
+
 ### Fixed
 - Exported clips no longer start with up to a second of pictures stacked at 0:00. Some editors (TikTok Studio) froze on the first picture or flashed the moment before the clip, and the clip's details said 63–65 fps instead of 60. Clips exported before keep the problem: export them again.
+- The Sessions tab says *No videos match the filter* when the filter hides them all, not *No videos yet*.
+- *Filter → Timer not found* no longer lists a video once you added a solve by hand, and the session list says *not scanned* after a cancelled scan.
+- *Back up now*, *Restore* and *Reconnect* show how they ended in their own window.
+- The progress list's **Check** button counts only the places left to check, and its percentage no longer goes back.
+- The editor's top line no longer says *press Find solves* during a scan, or an old number of cuts after you add or delete one.
+- Counts of one read right ("1 solve", not "1 solves"), and the hint while ticking clips is no longer cut off.
 
 ## [4.0.0] - 2026-12-04
 
@@ -322,7 +336,8 @@ How solves are found, how digits are read and how clips are calculated did **not
 - Pinch-zoom video.
 - Runs offline with no internet permission.
 
-[Unreleased]: https://github.com/justinihil/CubeCut/compare/v4.0.0...HEAD
+[Unreleased]: https://github.com/justinihil/CubeCut/compare/v4.1.0...HEAD
+[4.1.0]: https://github.com/justinihil/CubeCut/compare/v4.0.0...v4.1.0
 [4.0.0]: https://github.com/justinihil/CubeCut/compare/v3.3.0...v4.0.0
 [3.3.0]: https://github.com/justinihil/CubeCut/compare/v3.2.0...v3.3.0
 [3.2.0]: https://github.com/justinihil/CubeCut/compare/v3.1.0...v3.2.0

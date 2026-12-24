@@ -268,7 +268,7 @@ object ClipExporter {
         }
         onProgress(clips.size, clips.size)
         val where = "Movies/$FOLDER"
-        val message = if (failed.isEmpty()) "Exported $done clips to $where" else "Exported $done of ${clips.size} clips to $where. Problems: " + failed.joinToString("; ")
+        val message = if (failed.isEmpty()) "Exported ${clipsText(done, "clip")} to $where" else "Exported $done of ${clipsText(clips.size, "clip")} to $where. Problems: " + failed.joinToString("; ")
         return ExportResult(done, failed, message, files)
     }
 
@@ -355,7 +355,7 @@ object ClipExporter {
             // while the audio starts right at the time asked for. Left like that, the audio would begin late in the
             // clip's own timeline (editors such as TikTok's then show it out of sync). So: find the keyframe the
             // picture really starts on, then seek again to exactly that moment so the audio starts there too.
-            // (4.0.1) That second seek can land one keyframe too early (the time it is given is rounded down a little),
+            // (4.1) That second seek can land one keyframe too early (the time it is given is rounded down a little),
             // so the copy below leaves out every picture from before baseUs as well.
             var baseUs = -1L
             if (videoTrack >= 0) {

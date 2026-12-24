@@ -1347,6 +1347,21 @@ fun toggleShared(shared: List<String>, platform: String): List<String> {
     return SOCIAL_PLATFORMS.filter { it in set } + set.filter { it !in SOCIAL_PLATFORMS }.distinct()
 }
 
+/**
+ * (4.1) [shared] after the tag window of several ticked clips: the platforms [changes] sets to true are added, those set to false taken
+ * out, every other one stays as this clip had it (a mixed platform left alone stays mixed). Ordered like [toggleShared].
+ */
+fun applySharedChoice(shared: List<String>, changes: Map<String, Boolean>): List<String> {
+    val set = shared.filter { changes[it] != false } + changes.filterValues { it }.keys
+    return SOCIAL_PLATFORMS.filter { it in set } + set.filter { it !in SOCIAL_PLATFORMS }.distinct()
+}
+
+/** (4.1) Whether every one of [lists] has [platform] (true), none has it (false) or only some do (null: mixed). */
+fun sharedOnAll(lists: List<List<String>>, platform: String): Boolean? {
+    val n = lists.count { platform in it }
+    return if (n == 0) false else if (n == lists.size) true else null
+}
+
 /** True if a clip shared on [shared] passes the *Shared on* filter [filter] (null = any, "" = not shared yet, else that platform). */
 fun sharedMatches(shared: List<String>, filter: String?): Boolean = when (filter) {
     null -> true

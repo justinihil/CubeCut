@@ -198,8 +198,8 @@ private fun heatName(status: Int): String = when (status) {
 }
 
 /** Does this finished video need the user (to choose the timer, to add solves by hand, or because it stopped)? */
-fun needsLook(job: ScanJob): Boolean = job.state == ScanState.ASKS || job.state == ScanState.NO_TIMER || job.state == ScanState.FAILED ||
-        (job.state == ScanState.DONE && (job.outcome?.maybeMissed ?: 0) > 0)
+fun needsLook(job: ScanJob, places: Int = job.outcome?.maybeMissed ?: 0): Boolean =
+    job.state == ScanState.ASKS || job.state == ScanState.NO_TIMER || job.state == ScanState.FAILED || (job.state == ScanState.DONE && places > 0)
 
 /** (4.0-G) "1 place to check", "3 places to check". */
 fun placesToCheckText(n: Int): String = if (n == 1) "1 place to check" else "$n places to check"
@@ -229,13 +229,14 @@ fun MissedHintsDialog(title: String, hints: List<MissedHint>, onGoThere: (Missed
 
 /**
  * The panel. Shows nothing when no video was asked for. [onOpen] opens a video in the editor (to add its solves by hand, or to look
- * at what was found); [onChoose] asks which number is the timer.
+ * at what was found); [onChoose] asks which number is the timer. (4.1) [placesOf]: how many places a video still has to check (what the
+ * scan found, less the ones looked at since).
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ScanProgressPanel(
     onOpen: (ScanJob) -> Unit, onChoose: (ScanJob) -> Unit, onHints: (ScanJob) -> Unit = { }, onAgain: (ScanJob) -> Unit = { },
-    modifier: Modifier = Modifier
+    placesOf: (ScanJob) -> Int = { it.outcome?.maybeMissed ?: 0 }, modifier: Modifier = Modifier
 ) {
     val jobs = AnalysisQueue.jobs.toList()
     if (jobs.isEmpty()) return
@@ -254,7 +255,7 @@ fun ScanProgressPanel(
     }
     val active = jobs.count { it.state.isActive }
     val done = jobs.filter { !it.state.isActive }
-    val toLook = done.count { needsLook(it) }
+    val toLook = done.count { needsLook(it, placesOf(it)) }
     val batch = AnalysisQueue.batchProgress()      // (4.0) the bar shows the whole batch, not one video (owner, 2026-11-26)
 
     Card(
@@ -287,7 +288,7 @@ fun ScanProgressPanel(
                     .padding(start = 10.dp, end = 4.dp, bottom = 6.dp),
                 verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
-                for (job in jobs.asReversed()) ScanJobRow(job, onOpen, onChoose, onHints, onAgain)
+                for (job in jobs.asReversed()) ScanJobRow(job, placesOf(job), onOpen, onChoose, onHints, onAgain)
                 // (4.0-N: a wrapping row, so four buttons fit on a narrow phone)
                 FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                     // (4.0) stop the whole batch; the videos stay, each can be scanned again
@@ -320,14 +321,14 @@ fun ScanProgressPanel(
 }
 
 @Composable
-private fun ScanJobRow(job: ScanJob, onOpen: (ScanJob) -> Unit, onChoose: (ScanJob) -> Unit, onHints: (ScanJob) -> Unit, onAgain: (ScanJob) -> Unit) {
+private fun ScanJobRow(job: ScanJob, places: Int, onOpen: (ScanJob) -> Unit, onChoose: (ScanJob) -> Unit, onHints: (ScanJob) -> Unit, onAgain: (ScanJob) -> Unit) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             Text(job.title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(
                 scanStateText(job),
                 style = MaterialTheme.typography.bodySmall,
-                color = if (needsLook(job)) AppColors.check else MaterialTheme.colorScheme.onPrimaryContainer,
+                color = if (needsLook(job, places)) AppColors.check else MaterialTheme.colorScheme.onPrimaryContainer,
                 maxLines = 2
             )
         }
@@ -338,8 +339,7 @@ private fun ScanJobRow(job: ScanJob, onOpen: (ScanJob) -> Unit, onChoose: (ScanJ
             ScanState.NO_TIMER -> TextButton(onClick = { onOpen(job) }) { Text("Add by hand") }
             // (4.0-G) places where a solve may be missing are shown on request, never on their own
             ScanState.DONE -> {
-                val missed = job.outcome?.maybeMissed ?: 0
-                if (missed > 0) TextButton(onClick = { onHints(job) }) { Text("Check $missed") } else TextButton(onClick = { onOpen(job) }) { Text("Open") }
+                if (places > 0) TextButton(onClick = { onHints(job) }) { Text("Check $places") } else TextButton(onClick = { onOpen(job) }) { Text("Open") }
             }
             // (4.0) a cancelled or failed video stays in Sessions: scan it again, or open it
             ScanState.CANCELLED, ScanState.FAILED -> Row {

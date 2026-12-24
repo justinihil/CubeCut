@@ -27,3 +27,4 @@ To add a new one, copy [0000-template.md](0000-template.md) to the next number. 
 | [0019](0019-keep-the-processor-awake-while-scanning.md) | The queue keeps the processor awake while it runs (partial wake lock); the report says how long the phone slept | Accepted |
 | [0020](0020-one-event-tag.md) | One event tag (3x3 OH, Relay…) instead of a puzzle and a solve type; stored in the `puzzle` columns, converted at v13 | Accepted |
 | [0021](0021-link-out-to-the-discord.md) | A link out to the CubeCut Discord (About, ⋮, the credit line); the app hands it over and stays offline | Accepted |
+| [0022](0022-share-clips-through-android.md) | Share clips through Android's share window; a clip without a file is exported first; several go in solve order | Accepted |

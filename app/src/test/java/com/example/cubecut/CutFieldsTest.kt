@@ -50,6 +50,21 @@ class CutFieldsTest {
     }
 
     @Test
+    fun sharedOn_severalClipsAtOnce() {
+        val clips = listOf(listOf("TikTok", "YouTube"), listOf("YouTube"), emptyList())
+        assertEquals(null, sharedOnAll(clips, "TikTok"))        // only some: mixed
+        assertEquals(false, sharedOnAll(clips, "X"))
+        assertEquals(true, sharedOnAll(clips.take(2), "YouTube"))
+        assertEquals(false, sharedOnAll(emptyList(), "TikTok"))
+        // on for all, off for all, and a platform the window left alone stays as each clip had it
+        val changes = mapOf("Instagram" to true, "YouTube" to false)
+        assertEquals(listOf("TikTok", "Instagram"), applySharedChoice(listOf("TikTok", "YouTube"), changes))
+        assertEquals(listOf("Instagram"), applySharedChoice(emptyList(), changes))
+        assertEquals(listOf("Instagram", "Mastodon"), applySharedChoice(listOf("Mastodon", "Instagram"), changes))   // no doubles, unknown kept
+        assertEquals(listOf("YouTube"), applySharedChoice(listOf("YouTube"), emptyMap()))
+    }
+
+    @Test
     fun sharedOn_filter() {
         assertTrue(sharedMatches(listOf("TikTok"), null))
         assertTrue(sharedMatches(emptyList(), ""))

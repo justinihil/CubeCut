@@ -344,7 +344,7 @@ fun scanFilterMatches(filter: ScanFilter, f: Footage, job: ScanJob?, hints: Int,
     return when (filter) {
         ScanFilter.ANY -> true
         ScanFilter.NOT_SCANNED -> !f.isSingle && f.lastScanMs == 0L && state?.isActive != true && !noTimer
-        ScanFilter.NO_TIMER -> noTimer
+        ScanFilter.NO_TIMER -> noTimer && f.cutCount == 0      // (4.1) like the badge: solves added by hand settle it
         ScanFilter.TO_CHECK -> hints > 0 || checks > 0
     }
 }
@@ -379,7 +379,7 @@ enum class ExportFilter(val label: String) {
 }
 
 /** When a session was filmed (or, if the video doesn't say, when it was imported). */
-private fun dateOf(f: Footage): Long = if (f.dateTakenMs > 0) f.dateTakenMs else f.addedMs
+fun dateOf(f: Footage): Long = if (f.dateTakenMs > 0) f.dateTakenMs else f.addedMs
 
 /** The calendar day of a session, counted in days (local time), so all sessions of one day share the same number. */
 private fun dayOf(f: Footage): Long {
@@ -892,8 +892,8 @@ private fun PreviewButton(size: Dp, modifier: Modifier = Modifier, onClick: () -
     }
 }
 
-/** What exporting the chosen solves of one session did. */
-private class BatchResult(val made: Int, val skipped: Int, val problems: List<String>)
+/** What exporting the chosen solves of one session did. [files]: (4.1) each new file's link, by the stop of its solve (for Share). */
+private class BatchResult(val made: Int, val skipped: Int, val problems: List<String>, val files: Map<Double, String> = emptyMap())
 
 /**
  * Exports the chosen solves of one session ([indices] = their positions in the session) with the same maths as every other export, using
@@ -912,7 +912,7 @@ private fun exportFromSession(context: Context, f: Footage, indices: Set<Int>, o
         if (cut == null) null else ExportedClip(0L, f.id, cut.stopSec, cut.timeText, ef.uri, ef.fileName, max(0.0, cut.stopSec - ef.startSec), now)
     }
     if (records.isNotEmpty()) SessionStore.recordExports(context, f.id, records)
-    return BatchResult(result.done, indices.size - clips.size, result.failed)
+    return BatchResult(result.done, indices.size - clips.size, result.failed, records.associate { it.stopSec to it.uri })
 }
 
 /** (3.2-C) The time on a card, with its penalty ("13.263 (+2)", "DNF(11.263)"); "?" when unknown. */
@@ -1148,7 +1148,7 @@ private fun FootageCell(
             Modifier.align(Alignment.TopEnd).padding(if (columns >= 5) 3.dp else 6.dp),
             horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            Badge("${stats?.solves ?: 0} " + (if (openable) "solves" else "exported"), Color(0xCC000000))
+            Badge(if (openable) clipsText(stats?.solves ?: 0, "solve") else "${stats?.solves ?: 0} exported", Color(0xCC000000))
             // the video's event logo, under the count (not on the smallest cells)
             if (columns <= 4) PuzzleBadge(f.puzzle, if (columns >= 4) 20.dp else 24.dp)
         }
@@ -1220,12 +1220,12 @@ private fun FootageRow(
         Column(Modifier.weight(1f)) {
             Text(f.title, style = MaterialTheme.typography.bodyLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
             Text(
-                formatDate(dateOf(f)) + "  |  " + formatTime(f.durationMs) + "  |  ${stats?.solves ?: 0} " + (if (openable) "solves" else "exported") +
+                formatDate(dateOf(f)) + "  |  " + formatTime(f.durationMs) + "  |  " + (if (openable) clipsText(stats?.solves ?: 0, "solve") else "${stats?.solves ?: 0} exported") +
                         f.puzzle.let { if (it.isEmpty()) "" else "  |  $it" } +
                         (if (stats?.best != null) "  |  best ${stats.bestText}" else "") +
                         (if ((stats?.check ?: 0) > 0) "  |  ${stats?.check} to check" else "") +
                         (if (f.trashedMs > 0) "  |  in trash" else if (!openable) "  |  video deleted" else "") +
-                        (scanBadgeText(f)?.let { "  |  " + it.first.lowercase() } ?: "") +
+                        (scanBadgeText(f)?.let { "  |  " + it.first.lowercase() } ?: if (f.lastScanMs == 0L && f.cutCount == 0) "  |  not scanned" else "") +
                         (if (hidden) "  |  not shown in Clips" else ""),
                 style = MaterialTheme.typography.bodySmall,
                 maxLines = 2
@@ -1570,6 +1570,7 @@ fun GalleryScreen(ui: GalleryUiState, onOpenEditor: (EditorRequest) -> Unit) {
     var forgetting by remember { mutableStateOf<Footage?>(null) }
     var relinkFor by remember { mutableStateOf<Footage?>(null) }        // the session whose video is being picked again
     var askExport by remember { mutableStateOf(false) }                 // the "Export N clips?" window
+    var askShare by remember { mutableStateOf(false) }                  // (4.1) "Share N clips?": some ticked clips need an export first
     var askDelete by remember { mutableStateOf(false) }                 // (3.1-E) the "Delete N exported files?" window
     var askDeleteVideos by remember { mutableStateOf<List<Footage>?>(null) }   // (4.0-E) "Delete N videos?" for the ticked sessions
     var forgettingMany by remember { mutableStateOf<List<Footage>?>(null) }    // (4.0-E) "Forget N sessions?" for the ticked sessions
@@ -1641,7 +1642,11 @@ fun GalleryScreen(ui: GalleryUiState, onOpenEditor: (EditorRequest) -> Unit) {
         message = if (ui.selected.isEmpty()) "All clips of this video are already exported. Tap clips to pick them again."
         else "${ui.selected.size} new clips selected. Tap a clip to add or remove it. The corner arrows play it. Then Export."
     }
-    fun runBatchExport(items: List<GalleryClip>) {
+    /**
+     * Exports [items], one video after another. [then] (4.1, Share) gets each exported clip's new file by its listKey, once all are
+     * done; a clip whose export failed is missing from it.
+     */
+    fun runBatchExport(items: List<GalleryClip>, then: ((Map<String, Uri>) -> Unit)? = null) {
         if (batchDone >= 0 || items.isEmpty()) return
         batchDone = 0
         batchTotal = items.size
@@ -1649,6 +1654,7 @@ fun GalleryScreen(ui: GalleryUiState, onOpenEditor: (EditorRequest) -> Unit) {
             var made = 0
             var skipped = 0
             val problems = ArrayList<String>()
+            val newFiles = HashMap<String, Uri>()
             for (group in items.groupBy { it.footage.id }.values) {
                 val f = group[0].footage
                 val before = batchDone
@@ -1659,6 +1665,9 @@ fun GalleryScreen(ui: GalleryUiState, onOpenEditor: (EditorRequest) -> Unit) {
                     made += r.made
                     skipped += r.skipped
                     problems.addAll(r.problems)
+                    for (c in group) {
+                        r.files.entries.firstOrNull { Math.abs(it.key - c.cut.stopSec) < SAME_SOLVE_SEC }?.let { newFiles[c.listKey] = Uri.parse(it.value) }
+                    }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -1666,13 +1675,32 @@ fun GalleryScreen(ui: GalleryUiState, onOpenEditor: (EditorRequest) -> Unit) {
                 }
                 batchDone = before + group.size
             }
-            message = "Exported $made of ${items.size} clips to Movies/CubeCut." +
+            message = "Exported $made of ${clipsText(items.size, "clip")} to Movies/CubeCut." +
                     (if (skipped > 0) " $skipped had no clip (too close to the solve before)." else "") +
                     (if (problems.isNotEmpty()) " Problems: " + problems.take(3).joinToString("; ") + (if (problems.size > 3) " ..." else "") else "")
             batchDone = -1
+            then?.invoke(newFiles)
             exitSelection()
             ui.refresh++
         }
+    }
+    /**
+     * (4.1) Share for the ticked clips. When every one has a file, the share window opens at once (owner: straight to the apps);
+     * when some must be exported first, *Share N clips?* says so. Clips with no file that can't be exported are left out.
+     */
+    fun shareTicked(loaded: GalleryData) {
+        val ticked = inSolveOrder(loaded.clips.filter { it.listKey in ui.selected })
+        if (ticked.any { shareFileOf(it, loaded.openable) == null && exportable(it, loaded.openable) }) {
+            askShare = true
+            return
+        }
+        val files = ticked.mapNotNull { shareFileOf(it, loaded.openable) }
+        val left = ticked.size - files.size
+        val problem = shareClipFiles(context, files)
+        message = problem.ifEmpty {
+            if (left > 0) "${clipsText(left, "ticked clip")} had no file to share and ${if (left == 1) "was" else "were"} left out." else ""
+        }
+        if (problem.isEmpty()) exitSelection()
     }
     /**
      * Switches the scramble on or off for all the chosen clips at once (saved at once; the editor sees it too). (3.1-E) A video whose
@@ -1746,6 +1774,7 @@ fun GalleryScreen(ui: GalleryUiState, onOpenEditor: (EditorRequest) -> Unit) {
      * (3.2-B) Tags the chosen clips ([chosen]: only clips that still have a cut). Like the scramble switch: a video whose clips are all
      * ticked takes the tag as a video setting, so its clips follow it again and are not marked `edited` (only those that had their
      * own tag are rewritten). A video only partly ticked is tagged clip by clip, and those clips are `edited`, so a re-scan keeps them.
+     * (4.1) *Shared on* has no video setting: each clip whose platforms the window changed is written and `edited`, as in the viewer.
      */
     fun setTagsForSelected(choice: TagChoice, chosen: List<GalleryClip>, loaded: GalleryData) {
         val wholeVideos = chosen.groupBy { it.footage.id }.filter { (id, group) ->
@@ -1766,6 +1795,8 @@ fun GalleryScreen(ui: GalleryUiState, onOpenEditor: (EditorRequest) -> Unit) {
                     // (4.0-F) the cube, the same way
                     val q = if (whole) resetOwnTag(c.cut.cube, choice.cube) else normalizeClipTag(applyTagChoice(c.cut.cube, choice.cube), c.footage.cube)
                     if (q != c.cut.cube) try { SessionStore.updateCutCube(context, c.footage.id, c.cut.stopSec, q) } catch (e: Exception) { }
+                    val s = applySharedChoice(c.sharedList, choice.shared)
+                    if (s != c.sharedList) try { SessionStore.updateCutSharedOn(context, c.footage.id, c.cut.stopSec, s) } catch (e: Exception) { }
                     if (p == c.cut.puzzle) continue
                     try { SessionStore.updateCutTags(context, c.footage.id, c.cut.stopSec, p) } catch (e: Exception) { }
                 }
@@ -2302,14 +2333,26 @@ fun GalleryScreen(ui: GalleryUiState, onOpenEditor: (EditorRequest) -> Unit) {
                                 maxLines = 1, overflow = TextOverflow.Ellipsis
                             )
                         } else {
-                            Text("Tap or hold and drag to tick, arrows to watch", style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text("Tap, or hold and drag", style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         }
                     }
                     TextButton(onClick = { ui.selected = if (allOn) ui.selected - pickable else ui.selected + pickable }) {
                         Text(if (allOn) "None" else "All")
                     }
-                    // (4.0) the main action alone on this row; the bin is apart, at the bottom right (owner, 2026-11-26: as on Sessions)
-                    Button(onClick = { askExport = true }, enabled = canExport && batchDone < 0) { Text("Export") }
+                    // (4.1) Share, outlined, next to the main action (Export, filled); the bin is apart, at the bottom (owner, 2026-11-26)
+                    val canShare = ticked.any { shareFileOf(it, d.openable) != null || exportable(it, d.openable) }
+                    OutlinedButton(
+                        onClick = { shareTicked(d) }, enabled = canShare && batchDone < 0,
+                        contentPadding = PaddingValues(horizontal = 12.dp)
+                    ) {
+                        ShareIcon(LocalContentColor.current, 18.dp)
+                        Spacer(Modifier.width(4.dp))
+                        Text("Share")
+                    }
+                    Spacer(Modifier.width(6.dp))
+                    Button(onClick = { askExport = true }, enabled = canExport && batchDone < 0, contentPadding = PaddingValues(horizontal = 16.dp)) {
+                        Text("Export")
+                    }
                 }
                 // one switch for the scramble of every chosen clip (each one can still differ: change it in the player)
                 val chosenNow = ticked.filter { exportable(it, d.openable) }
@@ -2423,7 +2466,7 @@ fun GalleryScreen(ui: GalleryUiState, onOpenEditor: (EditorRequest) -> Unit) {
                 Column(Modifier.weight(1f)) {
                     Text("CubeCut", style = MaterialTheme.typography.titleLarge)
                     Text(
-                        if (d == null) "Loading..." else "${d.clips.size} clips from ${d.footage.size} videos",
+                        if (d == null) "Loading..." else "${clipsText(d.clips.size, "clip")} from ${clipsText(d.footage.size, "video")}",
                         style = MaterialTheme.typography.bodySmall
                     )
                 }
@@ -2474,6 +2517,8 @@ fun GalleryScreen(ui: GalleryUiState, onOpenEditor: (EditorRequest) -> Unit) {
                 onChoose = { job -> asking = job },
                 onHints = { job -> hintsFor = job.footageId },
                 onAgain = { job -> AnalysisQueue.again(context, job, null) },
+                // (4.1) the places still to check, not what the scan first found; until the Gallery has loaded, what the scan found
+                placesOf = { job -> if (d == null) job.outcome?.maybeMissed ?: 0 else d.hints[job.footageId]?.size ?: 0 },
                 modifier = Modifier.padding(bottom = 4.dp)
             )
 
@@ -2834,9 +2879,15 @@ fun GalleryScreen(ui: GalleryUiState, onOpenEditor: (EditorRequest) -> Unit) {
                             }
                         }
                         if (shown.isEmpty()) {
+                            // (4.1) videos are there but the filter or the switch hides them all: say that, not "No videos yet"
+                            val filtered = ui.scanFilter != ScanFilter.ANY && d.footage.isNotEmpty()
                             InfoNote(
-                                title = if (ui.footageKind == FootageKind.SINGLES) "No single solves yet" else "No videos yet",
-                                text = if (ui.footageKind == FootageKind.SINGLES) "A video with one solve shows here."
+                                title = if (filtered) "No videos match the filter"
+                                else if (ui.footageKind == FootageKind.SINGLES) "No single solves yet"
+                                else if (d.footage.isNotEmpty()) "No sessions yet" else "No videos yet",
+                                text = if (filtered) "Tap \"Scan: ${ui.scanFilter.label}\" above to remove it."
+                                else if (ui.footageKind == FootageKind.SINGLES) "A video with one solve shows here."
+                                else if (d.footage.isNotEmpty()) "Your videos are all single solves. Tap All to see them."
                                 else "Tap Import video. CubeCut finds the solves by itself.",
                                 modifier = Modifier.padding(12.dp)
                             )
@@ -3057,6 +3108,73 @@ fun GalleryScreen(ui: GalleryUiState, onOpenEditor: (EditorRequest) -> Unit) {
             )
         }
 
+        // ===== (4.1) "Share N clips?": some ticked clips have no file yet. They are exported first, then the share window opens =====
+        if (askShare && d != null) {
+            val ticked = inSolveOrder(d.clips.filter { it.listKey in ui.selected })
+            val toExport = ticked.filter { shareFileOf(it, d.openable) == null && exportable(it, d.openable) }
+            val sharedN = ticked.count { shareFileOf(it, d.openable) != null } + toExport.size
+            val leftN = ticked.size - sharedN
+            // the same two warnings as Export N clips?, for the clips about to be exported
+            val late = toExport.filter { !it.footage.isSingle && it.index >= 0 && !it.needsCheck && mayStartLate(it.cut) }
+            val flagged = toExport.filter { it.needsCheck }
+            val toWatch = toExport.filter { it.needsCheck || it in late }
+            AlertDialog(
+                onDismissRequest = { askShare = false },
+                title = { Text("Share ${clipsText(sharedN, "clip")}?") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        InfoNote(
+                            (if (toExport.size == sharedN) "Not exported yet." else "${toExport.size} of them ${if (toExport.size == 1) "isn't" else "aren't"} exported yet.") +
+                                    " CubeCut exports ${if (toExport.size == 1) "it" else "them"} first, then opens the share window."
+                        )
+                        if (late.isNotEmpty()) {
+                            InfoNote(
+                                kind = NoteKind.CHECK,
+                                text = "${clipsText(late.size, "competition clip")} may start after the solve. " +
+                                        if (late.size == 1) "Best to watch it first." else "Best to watch each one first."
+                            )
+                        }
+                        if (flagged.isNotEmpty()) {
+                            InfoNote(
+                                kind = NoteKind.CHECK,
+                                text = if (flagged.size == 1) "1 clip still needs a check. Its time or its clip may be wrong."
+                                    else "${flagged.size} clips still need a check. Their times or clips may be wrong."
+                            )
+                        }
+                        if (leftN > 0) {
+                            InfoNote("${clipsText(leftN, "ticked clip")} ${if (leftN == 1) "has" else "have"} no file and can't be exported. Share leaves ${if (leftN == 1) "it" else "them"} out.")
+                        }
+                        Text("Saved in Movies/CubeCut.", style = MaterialTheme.typography.bodyMedium)
+                    }
+                },
+                confirmButton = {
+                    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp), horizontalAlignment = Alignment.End) {
+                        Button(onClick = {
+                            askShare = false
+                            runBatchExport(toExport) { newFiles ->
+                                // every ticked clip in the order it was solved: the files it had, and the ones just made
+                                val files = ticked.mapNotNull { shareFileOf(it, d.openable) ?: newFiles[it.listKey] }
+                                val problem = shareClipFiles(context, files)
+                                if (problem.isNotEmpty()) message = problem
+                            }
+                        }) {
+                            ShareIcon(LocalContentColor.current, 18.dp)
+                            Spacer(Modifier.width(6.dp))
+                            Text("Export and share")
+                        }
+                        Row {
+                            if (toWatch.isNotEmpty()) {
+                                TextButton(onClick = { askShare = false; ui.openViewer(toWatch, toWatch.first(), asksStart = true) }) {
+                                    Text(if (toWatch.size == 1) "Watch it" else "Watch them")
+                                }
+                            }
+                            TextButton(onClick = { askShare = false }) { Text("Cancel") }
+                        }
+                    }
+                }
+            )
+        }
+
         // ===== (3.1-E) "Delete N exported files?": the bin in the selection header. Trash only (ADR-0008), one request for all =====
         if (askDelete && d != null) {
             val ticked = d.clips.filter { it.listKey in ui.selected }
@@ -3074,7 +3192,8 @@ fun GalleryScreen(ui: GalleryUiState, onOpenEditor: (EditorRequest) -> Unit) {
                             InfoNote(
                                 kind = NoteKind.PROBLEM,
                                 title = if (lastCopyN == 1) "1 is the last copy of its solve" else "$lastCopyN are the last copy of their solve",
-                                text = "Their original videos are deleted. Restore within about 30 days, then they're gone for good.",
+                                text = if (lastCopyN == 1) "Its original video is deleted. Restore within about 30 days, then it's gone for good."
+                                else "Their original videos are deleted. Restore within about 30 days, then they're gone for good.",
                                 modifier = Modifier.padding(bottom = 10.dp)
                             )
                         }
@@ -3343,7 +3462,7 @@ fun GalleryScreen(ui: GalleryUiState, onOpenEditor: (EditorRequest) -> Unit) {
                     Column(Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState())) {
                         Text(
                             formatDate(dateOf(menuFootage)) + "  |  " + formatTime(menuFootage.durationMs) + "\n" +
-                                    (if (canOpenIt) "${st?.solves ?: 0} solves, ${menuFootage.cutCount} cuts saved" else "${st?.solves ?: 0} exported clips") +
+                                    (if (canOpenIt) "${clipsText(st?.solves ?: 0, "solve")}, ${clipsText(menuFootage.cutCount, "cut")} saved" else clipsText(st?.solves ?: 0, "exported clip")) +
                                     (if (st?.best != null) ", best ${st.bestText}" else "") + "\n" +
                                     (if (menuFootage.lastScanMs > 0) "Last scanned ${formatDate(menuFootage.lastScanMs)}" else "Not scanned yet") +
                                     "\nEvent: " + menuFootage.puzzle.ifEmpty { "not tagged" } +
@@ -3424,6 +3543,7 @@ fun GalleryScreen(ui: GalleryUiState, onOpenEditor: (EditorRequest) -> Unit) {
                 kinds = TagKind.forClips,
                 knownCubes = knownCubes,
                 intro = CLIP_PLACE_NOTE,
+                shared = chosen.map { it.sharedList },      // (4.1) Shared on for all the ticked clips at once
                 onDismiss = { tagSelection = false },
                 onDone = { choice -> tagSelection = false; setTagsForSelected(choice, chosen, d) }
             )
@@ -3694,7 +3814,8 @@ fun GalleryScreen(ui: GalleryUiState, onOpenEditor: (EditorRequest) -> Unit) {
                         EffectLine(Effect.GOES, "${clipsText(can.size, "video")} ${if (can.size == 1) "goes" else "go"} to the phone's trash")
                         if (exportedN > 0) EffectLine(Effect.STAYS, "${clipsText(exportedN, "exported clip")} ${if (exportedN == 1) "stays and keeps" else "stay and keep"} playing")
                         if (notExportedN > 0) EffectLine(Effect.GOES, "${clipsText(notExportedN, "clip")} not exported ${if (notExportedN == 1) "leaves" else "leave"} the Gallery")
-                        EffectLine(Effect.UNDO, "Restore them within about 30 days. After that they're gone for good.")
+                        EffectLine(Effect.UNDO, if (can.size == 1) "Restore it within about 30 days. After that it's gone for good."
+                        else "Restore them within about 30 days. After that they're gone for good.")
                         Spacer(Modifier.height(8.dp))
                         if (cannot > 0) {
                             Text(
@@ -3978,11 +4099,11 @@ fun EffectLine(effect: Effect, text: String) {
 }
 
 /** "1 exported clip", "5 exported clips" */
-private fun clipsText(n: Int, thing: String): String = if (n == 1) "1 $thing" else "$n ${thing}s"
+fun clipsText(n: Int, thing: String): String = if (n == 1) "1 $thing" else "$n ${thing}s"
 
 /**
  * One button of the action row in a clip's details: an icon above a short label. Greyed out when [enabled] is false, so the row always
- * has the same three buttons in the same places; tapping a greyed-out button calls [onDisabledClick] (which says why it can't be used).
+ * has the same four buttons in the same places; tapping a greyed-out button calls [onDisabledClick] (which says why it can't be used).
  */
 @Composable
 private fun SheetAction(
@@ -4001,8 +4122,9 @@ private fun SheetAction(
     ) {
         icon(fg)
         Spacer(Modifier.height(4.dp))
-        // (4.0) up to two lines: "Delete exported file" (owner, 2026-11-27) doesn't fit a third of the row on one
-        Text(label, color = fg, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, maxLines = 2, textAlign = TextAlign.Center)
+        // (4.0) more than one line: "Delete exported file" (owner, 2026-11-27) doesn't fit a third of the row on one; (4.1) a quarter
+        // of it, since Share joined, can take three
+        Text(label, color = fg, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, maxLines = 3, textAlign = TextAlign.Center)
     }
 }
 
@@ -4461,6 +4583,7 @@ fun ClipViewer(
     var actionHint by remember { mutableStateOf("") }             // why a greyed-out button can't be used (shown for a few seconds)
     var exporting by remember { mutableStateOf(false) }
     var confirmReexport by remember { mutableStateOf(false) }
+    var confirmShareExport by remember { mutableStateOf(false) }    // (4.1) Share on a clip with no file: "Export it first?"
     var confirmTrash by remember { mutableStateOf(false) }
     var confirmNotSolve by remember { mutableStateOf(false) }   // (4.0) the warning before Not a solve deletes the solve
     var loadingKey by remember { mutableStateOf("") }            // the clip that was last handed to the player
@@ -4808,8 +4931,9 @@ fun ClipViewer(
     }
 
     // ---- export this one clip (the same maths and rules as the batch export) ----
-    // [replacing]: (3.2-D) the file this export replaces; once the new one is saved, the old one is offered to the trash
-    fun doExport(replacing: ExportedClip? = null) {
+    // [replacing]: (3.2-D) the file this export replaces; once the new one is saved, the old one is offered to the trash.
+    // [then]: (4.1, Share) gets the new file's record, if the export made one (not when you left the viewer meanwhile)
+    fun doExport(replacing: ExportedClip? = null, then: ((ExportedClip) -> Unit)? = null) {
         if (exporting) return
         val c = current
         val f = c.footage
@@ -4852,6 +4976,7 @@ fun ClipViewer(
                 if (record != null) {
                     exportedNow[c.listKey] = record
                     if (replacing != null && replacing.uri != record.uri) replaceOld = replacing
+                    then?.invoke(record)
                 }
             }
             exporting = false
@@ -5237,8 +5362,8 @@ fun ClipViewer(
                         Text(current.cut.note, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 4.dp))
                     }
 
-                    // ===== 2. what you can do with this clip: export it, open it in the editor, delete its exported file =====
-                    // (all three always show, greyed out when they can't be used, so the row never changes shape)
+                    // ===== 2. what you can do with this clip: export it, (4.1) share it, open it in the editor, delete its exported file =====
+                    // (all four always show, greyed out when they can't be used, so the row never changes shape)
                     val canDeleteFile = exportedFile != null && exportedFile.trashedMs == 0L
                     // what a tap on a greyed-out button says (short, and says what to do instead); (4.0) a find that is no solve
                     // at all is deleted in the editor (or with Not a solve when it needs a check), not here (owner, 2026-11-27)
@@ -5260,6 +5385,18 @@ fun ClipViewer(
                             },
                             icon = { c -> ExportIcon(c, 22.dp) }
                         ) { if (exportedFile != null) confirmReexport = true else doExport() }
+                        // (4.1) Share: the file it has goes straight to the share window; without one, it asks to export it first
+                        val shareNow = shareFileOf(current, openable, exportedFile)
+                        SheetAction(
+                            "Share",
+                            MaterialTheme.colorScheme.surfaceContainerHighest, MaterialTheme.colorScheme.onSurface,
+                            enabled = shareNow != null || (editable && !exporting), modifier = Modifier.weight(1f),
+                            onDisabledClick = { if (!exporting) actionHint = "No file to share yet, and it can't be exported. $noVideoHint" },
+                            icon = { c -> ShareIcon(c, 22.dp) }
+                        ) {
+                            if (shareNow != null) shareClipFiles(context, listOf(shareNow)).let { if (it.isNotEmpty()) actionHint = it }
+                            else confirmShareExport = true
+                        }
                         SheetAction(
                             if (single) "Edit" else "Editor",
                             MaterialTheme.colorScheme.surfaceContainerHighest, MaterialTheme.colorScheme.onSurface,
@@ -5608,6 +5745,26 @@ fun ClipViewer(
                 },
                 confirmButton = { Button(onClick = { confirmReexport = false; doExport() }) { Text("Export again") } },
                 dismissButton = { TextButton(onClick = { confirmReexport = false }) { Text("Cancel") } }
+            )
+        }
+        // (4.1) Share on a clip that has no file yet
+        if (confirmShareExport) {
+            AlertDialog(
+                onDismissRequest = { confirmShareExport = false },
+                title = { Text("Export it first?") },
+                text = {
+                    Text(
+                        "Not exported yet. CubeCut saves it in Movies/CubeCut, then opens the share window.",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                },
+                confirmButton = {
+                    Button(onClick = {
+                        confirmShareExport = false
+                        doExport { record -> shareClipFiles(context, listOf(Uri.parse(record.uri))).let { if (it.isNotEmpty()) actionHint = it } }
+                    }) { Text("Export and share") }
+                },
+                dismissButton = { TextButton(onClick = { confirmShareExport = false }) { Text("Cancel") } }
             )
         }
     }

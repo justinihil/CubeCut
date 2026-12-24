@@ -215,11 +215,13 @@ fun BackupDialog(onMessage: (String) -> Unit, onChanged: () -> Unit, onDismiss: 
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var busy by remember { mutableStateOf("") }                          // what is running ("" = nothing)
+    var lastResult by remember { mutableStateOf("") }                    // (4.1) how the last one ended, also shown in this window
     var restored by remember { mutableStateOf<RestoreResult?>(null) }    // the summary after a restore, with the next steps
 
     fun run(what: String, job: suspend () -> String) {
         if (busy.isNotEmpty()) return
         busy = what
+        lastResult = ""
         scope.launch {
             val text = try {
                 job()
@@ -231,6 +233,7 @@ fun BackupDialog(onMessage: (String) -> Unit, onChanged: () -> Unit, onDismiss: 
                 "$what failed: ${e.message ?: e.javaClass.simpleName}"
             }
             busy = ""
+            lastResult = text                   // (4.1) the Gallery's message is behind this window, so it is shown here too
             if (text.isNotEmpty()) onMessage(text)
             onChanged()
         }
@@ -239,7 +242,7 @@ fun BackupDialog(onMessage: (String) -> Unit, onChanged: () -> Unit, onDismiss: 
     val saveFile = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
         if (uri != null) run("Backup") {
             val (videos, solves) = withContext(Dispatchers.IO) { Backup.write(context, uri) }
-            "Backed up $videos videos and $solves solves. Keep the file somewhere safe, off this phone too."
+            "Backed up ${clipsText(videos, "video")} and ${clipsText(solves, "solve")}. Keep the file somewhere safe, off this phone too."
         }
     }
     val openFile = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -255,7 +258,7 @@ fun BackupDialog(onMessage: (String) -> Unit, onChanged: () -> Unit, onDismiss: 
                 uris.forEach { SessionStore.keepAccess(context, it) }
                 SessionStore.reconnectVideos(context, uris)
             }
-            "Reconnected $done videos." + (if (missed > 0) " $missed didn't match a saved video." else "")
+            "Reconnected ${clipsText(done, "video")}." + (if (missed > 0) " $missed didn't match a saved video." else "")
         }
     }
     val pickExports = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
@@ -264,7 +267,7 @@ fun BackupDialog(onMessage: (String) -> Unit, onChanged: () -> Unit, onDismiss: 
                 uris.forEach { SessionStore.keepAccess(context, it) }
                 SessionStore.reconnectExports(context, uris)
             }
-            "Reconnected $done exported clips." + (if (missed > 0) " $missed didn't match an export by name." else "")
+            "Reconnected ${clipsText(done, "exported clip")}." + (if (missed > 0) " $missed didn't match an export by name." else "")
         }
     }
 
@@ -277,8 +280,8 @@ fun BackupDialog(onMessage: (String) -> Unit, onChanged: () -> Unit, onDismiss: 
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     BulletLines(
                         listOfNotNull(
-                            "Added ${r.added} videos with ${r.solves} solves.",
-                            if (r.alreadyHere > 0) "${r.alreadyHere} were already here and kept as they are." else null,
+                            "Added ${clipsText(r.added, "video")} with ${clipsText(r.solves, "solve")}.",
+                            if (r.alreadyHere > 0) (if (r.alreadyHere == 1) "1 was already here and kept as it is." else "${r.alreadyHere} were already here and kept as they are.") else null,
                             if (r.problems.isNotEmpty()) "Couldn't read ${r.problems.size}: " + r.problems.take(2).joinToString("; ") else null
                         )
                     )
@@ -330,6 +333,7 @@ fun BackupDialog(onMessage: (String) -> Unit, onChanged: () -> Unit, onDismiss: 
                     style = MaterialTheme.typography.bodySmall
                 )
                 if (busy.isNotEmpty()) Text("$busy…", style = MaterialTheme.typography.bodyMedium)
+                else if (lastResult.isNotEmpty()) InfoNote(lastResult)
             }
         },
         confirmButton = { Button(onClick = onDismiss, enabled = busy.isEmpty()) { Text("Close") } }
