@@ -268,7 +268,7 @@ object ClipExporter {
         }
         onProgress(clips.size, clips.size)
         val where = "Movies/$FOLDER"
-        val message = if (failed.isEmpty()) "Exported $done clips to $where" else "Exported $done of ${clips.size} clips to $where. Problems: " + failed.joinToString("; ")
+        val message = if (failed.isEmpty()) "Exported ${clipsText(done, "clip")} to $where" else "Exported $done of ${clipsText(clips.size, "clip")} to $where. Problems: " + failed.joinToString("; ")
         return ExportResult(done, failed, message, files)
     }
 
@@ -355,6 +355,8 @@ object ClipExporter {
             // while the audio starts right at the time asked for. Left like that, the audio would begin late in the
             // clip's own timeline (editors such as TikTok's then show it out of sync). So: find the keyframe the
             // picture really starts on, then seek again to exactly that moment so the audio starts there too.
+            // (4.1) That second seek can land one keyframe too early (the time it is given is rounded down a little),
+            // so the copy below leaves out every picture from before baseUs as well.
             var baseUs = -1L
             if (videoTrack >= 0) {
                 extractor.seekTo(startUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
@@ -377,8 +379,12 @@ object ClipExporter {
                 val timeUs = extractor.sampleTime
                 if (timeUs < 0 || timeUs > endUs) break
                 val outTrack = trackMap[track]
-                if (outTrack != null && baseUs >= 0 && track != videoTrack && timeUs < baseUs - AUDIO_SLACK_US) {
-                    extractor.advance()      // audio from before the picture starts: leave it out
+                // Before the picture starts: leave it out. A picture from there would be written at 0:00 with all the
+                // others (a whole second of them when the seek landed one keyframe early): some editors then freeze on
+                // the first picture or flash the second before, and the clip reads as more than 60 fps.
+                val beforeStart = if (track == videoTrack) timeUs < baseUs else timeUs < baseUs - AUDIO_SLACK_US
+                if (outTrack != null && baseUs >= 0 && beforeStart) {
+                    extractor.advance()
                     continue
                 }
                 if (outTrack != null) {

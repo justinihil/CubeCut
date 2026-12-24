@@ -399,7 +399,8 @@ object AnalysisQueue {
                         job.finding = finding
                         job.percent = percent
                         val share = findShare(job.durationMs)
-                        job.done = (if (finding) share * percent / 100.0 else share + (1 - share) * percent / 100.0).toFloat()
+                        // (4.1) never back: a new round of looking for the timer starts its percent again
+                        job.done = maxOf(job.done, (if (finding) share * percent / 100.0 else share + (1 - share) * percent / 100.0).toFloat())
                         val p = batchProgress()
                         AnalysisService.update(app, p.percent, 100, batchLabel(p))
                     },
@@ -475,7 +476,7 @@ object AnalysisQueue {
         val toCheck = merged.cuts.indices.count { merged.cuts[it].noteNeedsCheck() || checks.warnings.containsKey(it) }
         val seconds = (System.currentTimeMillis() - started) / 1000
         val text = if (saved.isEmpty()) {
-            "Done in ${seconds}s: $solveCount solves, $toCheck to check" + (if (maybeMissed > 0) ", $maybeMissed maybe missed" else "")
+            "Done in ${seconds}s: ${countText(solveCount, "solve")}, $toCheck to check" + (if (maybeMissed > 0) ", $maybeMissed maybe missed" else "")
         } else {
             (if (firstScan) "Done" else "Re-scan done") + " in ${seconds}s: " + merged.summary() + (if (toCheck > 0) ". $toCheck to check" else "") +
                     (if (maybeMissed > 0) ". $maybeMissed maybe missed" else "")

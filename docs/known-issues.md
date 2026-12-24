@@ -10,8 +10,6 @@ Things that are wrong, fragile or untested today. When one is fixed, remove it f
 | **Thin tests** | `app/src/test`, `ExampleInstrumentedTest` | Unit tests cover the pure functions (`computeClips`, `parseTimeSeconds`, `mergeRescan`, `checkCuts`, the v7 field helpers), and since 3.3-C the finders, readers and scans on drawn pictures. The reference videos are run on the PC only when asked (`ReferenceVideoTest`, not in CI). The SQL (including the v7 and v8 upgrades) and the UI are checked only on the phone. See [app/README § Tests](../app/README.md#tests) |
 | **Find solves estimate is too high** | `estMin` = 0.15 × video length (`MainActivity.kt`); measured 0.09 (csTimer) and 0.11 (QiYi) on the owner's phone | Slower phones need more |
 | **Template leftovers** | `res/values/colors.xml` `black` / `white`; `keepRules/rules.keep` | Harmless |
-| **A Sessions filter that hides every video says "No videos yet"** | Sessions tab, empty state (`Gallery.kt`) | Found on the emulator, 2026-12-04. It should say that nothing matches the filter. Left for 4.0.1 |
-| **Small wording slips** | `Gallery.kt`, `MainActivity.kt` | Found on the emulator, 2026-12-04, left for 4.0.1: plurals ("0 clips from 1 videos", "1 solves", "1 cuts", "Exported 1 of 1 clips", "Restore them" and "Their original videos are deleted" for one); the editor header says "Ready - press Find solves" during a scan and "Saved session: 2 cuts" after a cut is added; the Clips selection subtitle is cut off; list rows don't say *Not scanned* after a cancel; *Filter → Timer not found* keeps a video after a solve is added by hand; the panel says "Check 3" after a hint was dropped; no message after *Back up now*; the batch % once went back (15 → 12) when the panel opened |
 
 ## Limitations by design
 
@@ -30,6 +28,7 @@ otes.md`): a laptop timer filmed from the side with digits about 15 px tall (rea
 - **No per-frame fallback** to the saved corners when tracking fails on a frame; that frame is skipped.
 - **The Edit window's timer zoom doesn't follow the camera.** It crops around where the timer was found, with a margin of half the timer's width. If the phone moved more than that, the timer is off the picture: tap *Whole frame*.
 - **Lossless clips start on a keyframe**, up to about 1 s early. A keyframe over 64 MB can't be exported.
+- **Exported clips of video with B-frames** (the owner's phone records HEVC with them) have their decoding times squeezed together, 0.1 ms apart: Android's `MediaMuxer` takes only the time a picture is shown. Those times are right, and nothing is known to break from it (2026-12-10). Look here first if an editor still plays a clip wrongly.
 - **Export has no foreground service.** Leaving the app during a long batch export could interrupt it. The screen is kept on.
 - **Find solves in the background lives in memory** ([ADR-0018](adr/0018-app-wide-analysis-queue.md)). Swiping CubeCut away no longer stops it (owner's phone, 2026-11-26: the scan went on); vendor battery savers may still stop it on other phones. When Android ends the process, the scan in progress is lost; the videos still waiting (and the one being scanned) are queued again at the next start (`scan_state`, 4.0-C), and one that asked which number is the timer is scanned again to ask.
 - **Portrait only**, with no landscape layout ([ADR-0010](adr/0010-portrait-lock-config-changes.md)).
@@ -53,5 +52,6 @@ Only the Samsung Galaxy S25 Ultra has been used. These have not been checked:
 - renaming an exported file CubeCut no longer owns (after a reinstall: `createWriteRequest`), 3.2-C;
 - backup and restore (3.2-G) on a second phone, and large backups. The backup file, a restore after a reinstall and both *Reconnect* buttons passed on the owner's phone (3.3 test pass, 2026-11-26);
 - large galleries;
+- (4.1) what each app does with several shared clips (all on its timeline, in solve order, or only the first);
 - whether the export buffer grows as intended on a keyframe over 4 MB (it relies on `readSampleData` throwing `IllegalArgumentException`);
 - a signed release build on a second phone;

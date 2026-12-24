@@ -427,6 +427,7 @@ fun EditorScreen(request: EditorRequest, onClose: (Long?, Double?) -> Unit) {
     var reportRunning by remember { mutableStateOf(false) }      // (3.3-A, debug builds) the scan report reads this video
     val analyzing by remember { derivedStateOf { reportRunning || AnalysisQueue.isBusy(footageId) } }
     var analysisStatus by remember { mutableStateOf("") }
+    var savedNote by remember { mutableStateOf<Pair<String, Int>?>(null) }     // (4.1) the "Saved session: 12 cuts" line and its number of cuts
     var editIndex by remember { mutableStateOf(-1) }             // which cut is open in the edit window (-1 = none)
     // deleting an exported solve asks first: the solve and its export (null = not asking); the one waiting for Android's answer
     var deleteAsk by remember { mutableStateOf<Pair<CutItem, ExportedClip>?>(null) }
@@ -567,10 +568,11 @@ fun EditorScreen(request: EditorRequest, onClose: (Long?, Double?) -> Unit) {
                     hints = withContext(Dispatchers.IO) { try { SessionStore.loadHints(context, opened.footage.id) } catch (e: Exception) { emptyList() } }
                     scanned = opened.footage.lastScanMs > 0
                     if (opened.cuts.isNotEmpty()) {
-                        openedNote = "Saved session: ${opened.cuts.size} cuts" +
+                        openedNote = "Saved session: ${clipsText(opened.cuts.size, "cut")}" +
                                 (if (opened.footage.lastScanMs > 0) ", found ${formatDate(opened.footage.lastScanMs)}" else "") +
                                 (if (opened.footage.lastScanMs > 0) "" else ". Press Find solves to find the other solves.")
                         analysisStatus = openedNote
+                        savedNote = openedNote to opened.cuts.size
                     }
                 }
                 videoPuzzle = opened.footage.puzzle
@@ -595,7 +597,7 @@ fun EditorScreen(request: EditorRequest, onClose: (Long?, Double?) -> Unit) {
             // (3.2-B) a new video: ask which event it is (once the progress window has gone)
             if (opened?.isNew == true) askPuzzleNew = true
 
-            status = openedNote ?: "Ready"
+            status = if (savedNote?.second == cuts.size) openedNote ?: "Ready" else "Ready"
 
             // opened from a Gallery clip: select that solve and put the playhead just before it
             val seekTo = pendingSeek
@@ -1203,6 +1205,15 @@ fun EditorScreen(request: EditorRequest, onClose: (Long?, Double?) -> Unit) {
     }
     BackHandler { leaveToGallery() }
 
+    // (4.1) "Saved session: 12 cuts" is only true until a cut is added or deleted
+    LaunchedEffect(cuts.size, savedNote) {
+        val (text, n) = savedNote ?: return@LaunchedEffect
+        if (cuts.size == n) return@LaunchedEffect
+        if (status == text) status = "Ready"
+        if (analysisStatus == text) analysisStatus = ""
+        savedNote = null
+    }
+
     // the video's height follows the screen height: clear picture, but room left for the list
     val screenHeightDp = LocalConfiguration.current.screenHeightDp
     val videoHeight = (screenHeightDp * 0.27f).coerceIn(170f, 300f).dp
@@ -1226,7 +1237,7 @@ fun EditorScreen(request: EditorRequest, onClose: (Long?, Double?) -> Unit) {
                 Spacer(Modifier.width(10.dp))
                 Column(Modifier.weight(1f)) {
                     Text("CubeCut", style = MaterialTheme.typography.titleLarge)
-                    val statusText = if (status == "Ready" && videoUri != null && cuts.isEmpty()) "Ready - press Find solves" else status
+                    val statusText = if (status == "Ready" && analyzing) "Finding solves" else if (status == "Ready" && videoUri != null && cuts.isEmpty()) "Ready - press Find solves" else status
                     Text(statusText, style = MaterialTheme.typography.bodySmall, maxLines = 2)
                 }
                 Spacer(Modifier.width(4.dp))
@@ -1355,7 +1366,7 @@ fun EditorScreen(request: EditorRequest, onClose: (Long?, Double?) -> Unit) {
                     ArrowButton(left = true) { stepCut(-1) }
                     Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
                         Text(
-                            if (selValid) "Solve ${sel + 1} of ${cuts.size}" else "${cuts.size} solves",
+                            if (selValid) "Solve ${sel + 1} of ${cuts.size}" else clipsText(cuts.size, "solve"),
                             style = MaterialTheme.typography.bodyMedium
                         )
                         Text(
@@ -1859,7 +1870,7 @@ fun EditorScreen(request: EditorRequest, onClose: (Long?, Double?) -> Unit) {
                     val unknownCount = clips.count { it.timeText.isBlank() }
                     if (unknownCount > 0) {
                         Text(
-                            "$unknownCount solves have no time. Use Add time to name their clips.",
+                            if (unknownCount == 1) "1 solve has no time. Use Add time to name its clip." else "$unknownCount solves have no time. Use Add time to name their clips.",
                             style = MaterialTheme.typography.bodySmall
                         )
                     }
@@ -1915,7 +1926,7 @@ fun EditorScreen(request: EditorRequest, onClose: (Long?, Double?) -> Unit) {
                 text = {
                     BulletLines(
                         listOf(
-                            "$n solves stop being flagged, here and in the Gallery.",
+                            "${clipsText(n, "solve")} ${if (n == 1) "stops" else "stop"} being flagged, here and in the Gallery.",
                             "A solve too close to the one before stays flagged. It has no clip until you delete or move one of them."
                         )
                     )
