@@ -52,5 +52,6 @@ Only the Samsung Galaxy S25 Ultra has been used. These have not been checked:
 - renaming an exported file CubeCut no longer owns (after a reinstall: `createWriteRequest`), 3.2-C;
 - backup and restore (3.2-G) on a second phone, and large backups. The backup file, a restore after a reinstall and both *Reconnect* buttons passed on the owner's phone (3.3 test pass, 2026-11-26);
 - large galleries;
+- (4.1) what each app does with several shared clips (all on its timeline, in solve order, or only the first);
 - whether the export buffer grows as intended on a keyframe over 4 MB (it relies on `readSampleData` throwing `IllegalArgumentException`);
 - a signed release build on a second phone;

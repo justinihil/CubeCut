@@ -22,11 +22,11 @@ Use `/effort medium` for docs-only, release-prep and small phases.
 
 **To start a version** (the first phase of it):
 ```
-Start v4.1: create dev-v4.1.0 from dev, then Phase 4.1-A.
+Start v4.2: create dev-v4.2.0 from dev, then Phase 4.2-A.
 ```
 **To start a phase** (change the phase id and the branch):
 ```
-Phase 4.1-A from docs/roadmap.md, branch dev-v4.1.0.
+Phase 4.2-A from docs/roadmap.md, branch dev-v4.2.0.
 Read CLAUDE.md, then that phase section, then only the files it names.
 Ask me the phase's open questions first. Then build it, update the owning docs + CHANGELOG in the same commit,
 run assembleDebug + testDebugUnitTest, commit, and give me numbered phone test steps.
@@ -37,7 +37,7 @@ run assembleDebug + testDebugUnitTest, commit, and give me numbered phone test s
 
 **To end a version** (its `-Z` phase):
 ```
-Release prep for v4.1 (phase 4.1-Z).
+Release prep for v4.2 (phase 4.2-Z).
 ```
 This phase:
 - bumps `versionCode` / `versionName`;
@@ -52,20 +52,9 @@ The owner then merges `dev → main` and tags the release by hand ([release step
 
 | Version | Branch | Theme | DB |
 |---|---|---|---|
-| **4.1** | `dev-v4.1.0` | The owner's list of 2026-12-18: a 3x3 OH logo, sharing clips | v13 (no change planned yet) |
+| *4.2* | | Not planned yet | v13 |
 
-Released versions are no longer listed here. The finished v4.0 plan, with every phase's notes and measurements, is in git: `git show v4.0.0:docs/roadmap.md`. Docs that name a phase (4.0-L, 4.0-N…) refer to it. The export fix meant for 4.0.1 is merged into `dev` (PR #21) and ships with the next release.
-
----
-
-## v4.1
-
-The owner's list of 2026-12-18. Phases and open questions are agreed before building.
-- ✅ **#1 New logos: 3x3 OH, BLD, MBLD, FMC, PLL attack, FTO** (owner, 2026-12-18: BLD too, and 4x4 BLD etc.; then a sword for PLL attack, an FTO that looks like one, and MBLD and FMC unlike 3x3 BLD and 3x3). *3x3 OH* showed the 3x3 cube (`logoPuzzle`); the owner wanted a hand holding a cube, in the spirit of the WCA event icon (drawn for CubeCut, not copied). **Built 2026-12-18**, picked from rounds of drafts: OH a hand from the side, palm up, the face lying on it and the thumb joined to the hand (fingers drawn one by one looked ugly; a thicker hand looked like a slab); BLD a sleep mask in one piece over the middle rows with a sharp V for the nose (two cups read as a bra; no eyes); MBLD two cubes, one behind the other, with 3x3 BLD's mask across the middle of both (side by side, the mask hid them; stretched, it lost its shape); FMC a pencil writing across the face's corner; PLL attack a sword across the face; FTO a square cut by a wide X into four faces of nine, like the WCA site's icon (four plain triangles didn't read as an FTO). Typed events get the hand and the mask (*2x2 OH*, *6x6 BLD*). Passed on the owner's phone, 2026-12-25.
-- ✅ **#2 Share clips.** A clip not yet exported is exported first (the user is told); an exported clip goes straight to Android's share window. **Built 2026-12-18** ([ADR-0022](adr/0022-share-clips-through-android.md)): *Share* on the Clips tab's selection bar (outlined, next to *Export*) and in the viewer's action row; several clips in solve order. Passed on the owner's phone, 2026-12-25 (what Samsung Studio and CapCut each do with several clips wasn't noted). *Shared on* ticked by the app picked: offered, not built (the owner chose #3 instead).
-- ✅ **#3 Shared on for ticked clips** (owner, 2026-12-20: Share sends several clips, but *Shared on* was only in the viewer, one clip at a time). **Built 2026-12-20:** the Clips tab's *Set tags…* window has the platforms too; one only some clips have shows a dash and cycles all → none → as it was. Passed on the owner's phone, 2026-12-25.
-- ✅ **Every WCA event in the event list** (owner, 2026-12-18): 3x3 MBLD, 3x3 FMC, 4x4 BLD, 5x5 BLD joined, each next to its puzzle; FTO, Relay and PLL attack stay. FMC has no timer to find (a written solution); it is there to tag.
-- ✅ **Left from 4.0:** the Sessions empty-filter message and the small wording slips (built 2026-12-25).
+Released versions are no longer listed here. The finished v4.0 plan, with every phase's notes and measurements, is in git: `git show v4.0.0:docs/roadmap.md`. Docs that name a phase (4.0-L, 4.0-N…) refer to it. The v4.1 list, with how each logo was chosen, is at `git show ed270ce:docs/roadmap.md`; there was no 4.0.1, its export fix shipped in 4.1.0.
 
 ---
 

@@ -95,7 +95,7 @@ The **Sessions** tab's switch shows **All**, **Sessions** or **Single solves** (
 | No notification during Find solves | Allow notifications: Settings → Apps → CubeCut. Find solves works without them |
 | Buttons are greyed out | Find solves or an export is running. Wait, or press Cancel |
 | Exported clips aren't in the phone's gallery | Look in *Files → Movies → CubeCut* |
-| An exported clip freezes on its first picture, or flashes another moment, in an editor such as TikTok Studio; its details say 63–65 fps | It was exported before 4.0.1. Export it again |
+| An exported clip freezes on its first picture, or flashes another moment, in an editor such as TikTok Studio; its details say 63–65 fps | It was exported before 4.1.0. Export it again |
 
 ## Reporting a problem
 

@@ -12,6 +12,8 @@ Notes on history:
 
 ## [Unreleased]
 
+## [4.1.0] - 2026-12-25
+
 ### Added
 - **Every WCA event** is in the event list: **3x3 MBLD**, **3x3 FMC**, **4x4 BLD** and **5x5 BLD** joined, each next to its puzzle. A name you typed before exactly the same way becomes that button.
 - **New logos:** 3x3 OH shows the cube lying on a hand, the BLD events the cube with a sleep mask over its middle, 3x3 MBLD two cubes under one mask, 3x3 FMC a cube with a pencil, PLL attack a cube with a sword across it, and FTO now looks like the puzzle (four faces of nine triangles). An event you type gets them too, such as *2x2 OH*, *6x6 BLD* or *Multi-BLD*.
@@ -334,7 +336,8 @@ How solves are found, how digits are read and how clips are calculated did **not
 - Pinch-zoom video.
 - Runs offline with no internet permission.
 
-[Unreleased]: https://github.com/justinihil/CubeCut/compare/v4.0.0...HEAD
+[Unreleased]: https://github.com/justinihil/CubeCut/compare/v4.1.0...HEAD
+[4.1.0]: https://github.com/justinihil/CubeCut/compare/v4.0.0...v4.1.0
 [4.0.0]: https://github.com/justinihil/CubeCut/compare/v3.3.0...v4.0.0
 [3.3.0]: https://github.com/justinihil/CubeCut/compare/v3.2.0...v3.3.0
 [3.2.0]: https://github.com/justinihil/CubeCut/compare/v3.1.0...v3.2.0
